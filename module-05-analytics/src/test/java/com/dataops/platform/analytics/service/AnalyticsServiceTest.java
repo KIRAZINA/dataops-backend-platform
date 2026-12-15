@@ -1,109 +1,124 @@
 package com.dataops.platform.analytics.service;
 
 import com.dataops.platform.common.model.DataRecord;
+import com.dataops.platform.persistence.entity.PersistedRecord;
+import com.dataops.platform.persistence.service.PersistenceService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * Unit tests for AnalyticsService.
- * Tests cover statistics generation, sorting, and metrics recording.
+ * Analytics is backed by {@link PersistenceService} (database source of truth);
+ * PersistenceService is mocked here so tests exercise the service layer
+ * without a database.
  */
-@DisplayName("AnalyticsService Tests")
+@DisplayName("AnalyticsService Tests (DB-backed)")
 class AnalyticsServiceTest {
 
-    private AnalyticsService analyticsService;
     private AggregationEngine aggregationEngine;
+    private PersistenceService persistenceService;
+    private AnalyticsService analyticsService;
 
     @BeforeEach
     void setUp() {
         aggregationEngine = new AggregationEngine();
-        analyticsService = new AnalyticsService(aggregationEngine);
+        persistenceService = mock(PersistenceService.class);
+        analyticsService = new AnalyticsService(aggregationEngine, persistenceService);
+        // Override the scan window for deterministic tests.
+        analyticsService.setMaxScanRecords(100);
     }
 
     @Test
-    @DisplayName("Should calculate statistics for records")
+    @DisplayName("Should calculate statistics from PersistenceService")
     void testGetStats() {
-        List<DataRecord> records = createTestRecords(5);
+        when(persistenceService.count()).thenReturn(5L);
+        when(persistenceService.countBySource("test-source")).thenReturn(5L);
+        when(persistenceService.countGroupedBySource("test-source"))
+                .thenReturn(Collections.singletonList(new Object[]{"test-source", 5L}));
+        when(persistenceService.countGroupedByType("test-source"))
+                .thenReturn(Collections.singletonList(new Object[]{"JSON", 5L}));
+        when(persistenceService.findRecentRecords("test-source", 100))
+                .thenReturn(List.of());
 
-        Map<String, Object> stats = analyticsService.getStats(records, "test-source");
+        Map<String, Object> stats = analyticsService.getStats("test-source");
 
         assertNotNull(stats);
-        assertEquals(5, stats.get("count"));
+        assertEquals(5L, stats.get("count"));
         assertNotNull(stats.get("groupBySource"));
+        assertNotNull(stats.get("countByType"));
         assertNotNull(stats.get("averageByType"));
     }
 
     @Test
-    @DisplayName("Should return stats with count zero for empty records")
+    @DisplayName("Should return stats with count zero for empty database")
     void testGetStatsEmptyRecords() {
-        List<DataRecord> records = new ArrayList<>();
+        when(persistenceService.count()).thenReturn(0L);
+        when(persistenceService.countBySource(null)).thenReturn(0L);
+        when(persistenceService.countGroupedBySource(null)).thenReturn(List.of());
+        when(persistenceService.countGroupedByType(null)).thenReturn(List.of());
+        when(persistenceService.findRecentRecords(null, 100)).thenReturn(List.of());
 
-        Map<String, Object> stats = analyticsService.getStats(records, null);
+        Map<String, Object> stats = analyticsService.getStats(null);
 
         assertNotNull(stats);
-        assertEquals(0, stats.get("count"));
+        assertEquals(0L, stats.get("count"));
     }
 
     @Test
-    @DisplayName("Should handle records with numeric values for max calculation")
+    @DisplayName("Should compute averageByType over bounded sample window")
     void testGetStatsWithNumericPayload() {
-        List<DataRecord> records = Arrays.asList(
-                createRecordWithValue(1, 10.5),
-                createRecordWithValue(2, 20.0),
-                createRecordWithValue(3, 15.7)
-        );
+        when(persistenceService.count()).thenReturn(3L);
+        when(persistenceService.countBySource("numeric")).thenReturn(3L);
+        when(persistenceService.countGroupedBySource("numeric"))
+                .thenReturn(Collections.singletonList(new Object[]{"numeric", 3L}));
+        when(persistenceService.countGroupedByType("numeric"))
+                .thenReturn(Collections.singletonList(new Object[]{"NUMERIC", 3L}));
+        when(persistenceService.findRecentRecords("numeric", 100))
+                .thenReturn(persistedRecords(List.of(10.5, 20.0, 15.7)));
 
-        Map<String, Object> stats = analyticsService.getStats(records, "numeric");
+        Map<String, Object> stats = analyticsService.getStats("numeric");
 
         assertNotNull(stats);
-        assertEquals(3, stats.get("count"));
+        assertEquals(3L, stats.get("count"));
+        Map<String, Double> averages = (Map<String, Double>) stats.get("averageByType");
+        assertNotNull(averages);
+        assertEquals(15.4, averages.get("NUMERIC"), 0.001);
     }
 
     @Test
     @DisplayName("Should handle records with non-numeric values gracefully")
     void testGetStatsWithNonNumericPayload() {
-        List<DataRecord> records = Arrays.asList(
-                DataRecord.builder()
-                        .key("1")
-                        .source("api")
-                        .type("TEXT")
-                        .payload(Map.of("text", "hello"))
-                        .timestamp(Instant.now())
-                        .build(),
-                DataRecord.builder()
-                        .key("2")
-                        .source("api")
-                        .type("TEXT")
-                        .payload(Map.of("text", "world"))
-                        .timestamp(Instant.now())
-                        .build()
-        );
+        when(persistenceService.count()).thenReturn(2L);
+        when(persistenceService.countBySource("text")).thenReturn(2L);
+        when(persistenceService.countGroupedBySource("text"))
+                .thenReturn(Collections.singletonList(new Object[]{"text", 2L}));
+        when(persistenceService.countGroupedByType("text"))
+                .thenReturn(Collections.singletonList(new Object[]{"TEXT", 2L}));
+        when(persistenceService.findRecentRecords("text", 100))
+                .thenReturn(persistedRecordsNonNumeric());
 
-        Map<String, Object> stats = analyticsService.getStats(records, "text");
+        Map<String, Object> stats = analyticsService.getStats("text");
 
         assertNotNull(stats);
-        assertEquals(2, stats.get("count"));
+        assertEquals(2L, stats.get("count"));
     }
 
     @Test
-    @DisplayName("Should sort records using specified algorithm")
+    @DisplayName("Should sort records using specified algorithm from DB sample")
     void testGetSortedData() {
-        List<DataRecord> records = List.of(
-                createRecordWithValue(1, 30.0),
-                createRecordWithValue(2, 10.0),
-                createRecordWithValue(3, 20.0)
-        );
+        when(persistenceService.findRecentRecords("test", 100))
+                .thenReturn(persistedRecords(List.of(30.0, 10.0, 20.0)));
 
-        List<DataRecord> sorted = analyticsService.getSortedData(records, "test", "quicksort");
+        List<DataRecord> sorted = analyticsService.getSortedData("test", "quicksort");
 
         assertNotNull(sorted);
         assertEquals(3, sorted.size());
@@ -115,13 +130,10 @@ class AnalyticsServiceTest {
     @Test
     @DisplayName("Should sort using mergesort algorithm")
     void testGetSortedDataMergesort() {
-        List<DataRecord> records = List.of(
-                createRecordWithValue(1, 15.0),
-                createRecordWithValue(2, 5.0),
-                createRecordWithValue(3, 10.0)
-        );
+        when(persistenceService.findRecentRecords("test", 100))
+                .thenReturn(persistedRecords(List.of(15.0, 5.0, 10.0)));
 
-        List<DataRecord> sorted = analyticsService.getSortedData(records, "test", "mergesort");
+        List<DataRecord> sorted = analyticsService.getSortedData("test", "mergesort");
 
         assertNotNull(sorted);
         assertEquals(5.0, sorted.get(0).getPayload().get("value"));
@@ -132,13 +144,10 @@ class AnalyticsServiceTest {
     @Test
     @DisplayName("Should sort using heapsort algorithm")
     void testGetSortedDataHeapsort() {
-        List<DataRecord> records = List.of(
-                createRecordWithValue(1, 25.0),
-                createRecordWithValue(2, 35.0),
-                createRecordWithValue(3, 15.0)
-        );
+        when(persistenceService.findRecentRecords("test", 100))
+                .thenReturn(persistedRecords(List.of(25.0, 35.0, 15.0)));
 
-        List<DataRecord> sorted = analyticsService.getSortedData(records, "test", "heapsort");
+        List<DataRecord> sorted = analyticsService.getSortedData("test", "heapsort");
 
         assertNotNull(sorted);
         assertEquals(15.0, sorted.get(0).getPayload().get("value"));
@@ -147,11 +156,11 @@ class AnalyticsServiceTest {
     }
 
     @Test
-    @DisplayName("Should handle empty records in sort")
+    @DisplayName("Should handle empty database in sort")
     void testGetSortedDataEmpty() {
-        List<DataRecord> records = new ArrayList<>();
+        when(persistenceService.findRecentRecords("test", 100)).thenReturn(List.of());
 
-        List<DataRecord> sorted = analyticsService.getSortedData(records, "test", "quicksort");
+        List<DataRecord> sorted = analyticsService.getSortedData("test", "quicksort");
 
         assertNotNull(sorted);
         assertTrue(sorted.isEmpty());
@@ -160,29 +169,58 @@ class AnalyticsServiceTest {
     @Test
     @DisplayName("Should handle source=null in stats")
     void testGetStatsNullSource() {
-        List<DataRecord> records = createTestRecords(3);
+        when(persistenceService.count()).thenReturn(3L);
+        when(persistenceService.countBySource(null)).thenReturn(3L);
+        when(persistenceService.countGroupedBySource(null)).thenReturn(List.of());
+        when(persistenceService.countGroupedByType(null)).thenReturn(List.of());
+        when(persistenceService.findRecentRecords(null, 100)).thenReturn(List.of());
 
-        Map<String, Object> stats = analyticsService.getStats(records, null);
+        Map<String, Object> stats = analyticsService.getStats(null);
 
         assertNotNull(stats);
-        assertEquals(3, stats.get("count"));
+        assertEquals(3L, stats.get("count"));
     }
 
-    private List<DataRecord> createTestRecords(int count) {
-        List<DataRecord> records = new ArrayList<>();
-        for (int i = 0; i < count; i++) {
-            records.add(createRecordWithValue(i, i * 10.0));
+    @Test
+    @DisplayName("Should respect maxScanRecords bound when fetching sample")
+    void testMaxScanRecordsBound() {
+        when(persistenceService.count()).thenReturn(0L);
+        when(persistenceService.countBySource(null)).thenReturn(0L);
+        when(persistenceService.countGroupedBySource(null)).thenReturn(List.of());
+        when(persistenceService.countGroupedByType(null)).thenReturn(List.of());
+        when(persistenceService.findRecentRecords(null, 100)).thenReturn(List.of());
+
+        analyticsService.getStats(null);
+
+        verify(persistenceService).findRecentRecords(null, 100);
+    }
+
+    private List<PersistedRecord> persistedRecords(List<Double> values) {
+        List<PersistedRecord> records = new java.util.ArrayList<>();
+        int i = 0;
+        for (double value : values) {
+            PersistedRecord r = new PersistedRecord();
+            r.setId((long) (++i));
+            r.setSource("test-source");
+            r.setType("NUMERIC");
+            r.setIngestedAt(java.time.LocalDateTime.now());
+            r.setPayload(Map.of("value", value, "id", i));
+            records.add(r);
         }
         return records;
     }
 
-    private DataRecord createRecordWithValue(int id, double value) {
-        return DataRecord.builder()
-                .key(String.valueOf(id))
-                .source("test-source")
-                .type("NUMERIC")
-                .payload(Map.of("value", value, "id", id))
-                .timestamp(Instant.now())
-                .build();
+    private List<PersistedRecord> persistedRecordsNonNumeric() {
+        List<PersistedRecord> records = new java.util.ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            PersistedRecord r = new PersistedRecord();
+            r.setId((long) (i + 1));
+            r.setSource("text");
+            r.setType("TEXT");
+            r.setIngestedAt(java.time.LocalDateTime.now());
+            r.setPayload(Map.of("text", "hello"));
+            records.add(r);
+        }
+        return records;
     }
 }

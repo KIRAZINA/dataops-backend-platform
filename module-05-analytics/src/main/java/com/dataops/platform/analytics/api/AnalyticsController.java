@@ -3,7 +3,6 @@ package com.dataops.platform.analytics.api;
 import com.dataops.platform.analytics.service.AnalyticsService;
 import com.dataops.platform.common.dto.PagedResponse;
 import com.dataops.platform.common.model.DataRecord;
-import com.dataops.platform.inmemory.service.InMemoryStorageService;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +18,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Analytics endpoints backed by the database (via {@link AnalyticsService}).
+ * The in-memory store is deliberately not a dependency: the database is the
+ * single source of truth, so a store clear or process restart cannot make
+ * analytics disagree with persisted data.
+ */
 @Slf4j
 @Validated
 @RestController
@@ -27,7 +32,6 @@ import java.util.Map;
 public class AnalyticsController {
 
     private final AnalyticsService analyticsService;
-    private final InMemoryStorageService storageService;
 
     @GetMapping("/stats")
     public ResponseEntity<?> getStats(
@@ -37,10 +41,7 @@ public class AnalyticsController {
         log.info("Retrieving analytics stats{} with pagination: page={}, pageSize={}",
                 source != null ? " for source: " + source : "", page, pageSize);
 
-        List<DataRecord> records = resolveRecords(source);
-        log.debug("Processing {} records for stats", records.size());
-
-        Map<String, Object> stats = analyticsService.getStats(records, source);
+        Map<String, Object> stats = analyticsService.getStats(source);
         PagedResponse<Map<String, Object>> response = PagedResponse.<Map<String, Object>>builder()
                 .content(List.of(stats))
                 .pageNumber(0)
@@ -64,21 +65,14 @@ public class AnalyticsController {
         log.info("Retrieving sorted data{} with sort type: {} (pagination: page={}, pageSize={})",
                 source != null ? " for source: " + source : "", sortType, page, pageSize);
 
-        List<DataRecord> records = resolveRecords(source);
-        long totalElements = records.size();
-
-        log.debug("Processing {} records for sorting", records.size());
-        List<DataRecord> sortedData = analyticsService.getSortedData(records, source, sortType);
+        List<DataRecord> sortedData = analyticsService.getSortedData(source, sortType);
+        long totalElements = sortedData.size();
         List<DataRecord> pagedData = paginate(sortedData, page, pageSize);
 
         PagedResponse<DataRecord> response = PagedResponse.of(pagedData, page, pageSize, totalElements);
 
         log.debug("Successfully retrieved {} sorted records", pagedData.size());
         return ResponseEntity.ok(response);
-    }
-
-    private List<DataRecord> resolveRecords(String source) {
-        return source == null ? storageService.findAllRecords() : storageService.findBySource(source);
     }
 
     private List<DataRecord> paginate(List<DataRecord> records, int page, int pageSize) {

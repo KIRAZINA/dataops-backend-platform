@@ -235,4 +235,79 @@ class InMemoryStorageServiceTest {
         assertEquals(0, service.getTotalRecordCount());
         assertTrue(service.findAllRecords().isEmpty());
     }
+
+    @Test
+    @DisplayName("Should evict oldest records from every index when capacity is exceeded")
+    void testFifoEvictionAcrossIndexes() {
+        service = new InMemoryStorageService(eventPublisher, 3);
+
+        DataRecord r1 = service.saveRecord(build("src-a", "JSON", Map.of("i", 1), "1"));
+        DataRecord r2 = service.saveRecord(build("src-a", "JSON", Map.of("i", 2), "2"));
+        DataRecord r3 = service.saveRecord(build("src-b", "JSON", Map.of("i", 3), "3"));
+        DataRecord r4 = service.saveRecord(build("src-b", "JSON", Map.of("i", 4), "4"));
+        DataRecord r5 = service.saveRecord(build("src-c", "CSV", Map.of("i", 5), "5"));
+
+        assertEquals(3, service.size());
+        assertEquals(3, service.getTotalRecordCount());
+
+        // Oldest two are gone from the id index...
+        assertNull(service.findById(r1.id()));
+        assertNull(service.findById(r2.id()));
+        // ...and the three newest remain.
+        assertNotNull(service.findById(r3.id()));
+        assertNotNull(service.findById(r4.id()));
+        assertNotNull(service.findById(r5.id()));
+
+        // Source index reflects the eviction.
+        assertTrue(service.findBySource("src-a").isEmpty());
+        assertEquals(2, service.findBySource("src-b").size());
+        assertEquals(1, service.findBySource("src-c").size());
+
+        // Type index reflects the eviction too.
+        assertEquals(2, service.findByType("JSON").size());
+        assertEquals(1, service.findByType("CSV").size());
+
+        // Total source counts agree with the master list.
+        assertEquals(3, service.getTotalRecordCountBySource("src-a")
+                + service.getTotalRecordCountBySource("src-b")
+                + service.getTotalRecordCountBySource("src-c"));
+    }
+
+    @Test
+    @DisplayName("Batch save must also respect the capacity bound")
+    void testBatchSaveRespectsCapacity() {
+        service = new InMemoryStorageService(eventPublisher, 3);
+
+        List<DataRecord> five = List.of(
+                build("api", "JSON", Map.of("i", 1), "1"),
+                build("api", "JSON", Map.of("i", 2), "2"),
+                build("api", "JSON", Map.of("i", 3), "3"),
+                build("api", "JSON", Map.of("i", 4), "4"),
+                build("api", "JSON", Map.of("i", 5), "5"));
+
+        service.saveRecords(five);
+
+        assertEquals(3, service.size());
+        assertNull(service.findById(five.get(0).id()));
+        assertNull(service.findById(five.get(1).id()));
+        assertNotNull(service.findById(five.get(2).id()));
+        assertNotNull(service.findById(five.get(3).id()));
+        assertNotNull(service.findById(five.get(4).id()));
+        assertEquals(3, service.findBySource("api").size());
+    }
+
+    @Test
+    @DisplayName("Re-saving an existing id replaces it instead of growing the store")
+    void testResaveSameIdReplacesRecord() {
+        service = new InMemoryStorageService(eventPublisher, 3);
+
+        service.saveRecord(build("api", "JSON", Map.of("v", 1), "1"));
+        DataRecord updated = build("api", "JSON", Map.of("v", 2), "1");
+        service.saveRecord(updated);
+
+        assertEquals(1, service.size());
+        assertEquals(updated, service.findById("1"));
+        assertEquals(1, service.findBySource("api").size());
+        assertEquals(1, service.findByType("JSON").size());
+    }
 }

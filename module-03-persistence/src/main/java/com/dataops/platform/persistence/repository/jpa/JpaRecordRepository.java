@@ -6,6 +6,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -26,4 +27,40 @@ public interface JpaRecordRepository
 
     @Query("SELECT r FROM PersistedRecord r WHERE r.type = :type ORDER BY r.ingestedAt DESC")
     List<PersistedRecord> findByTypeCustom(String type);
+
+    /**
+     * Count of records for one source. Aggregation happens in SQL; the caller
+     * never materialises the rows.
+     */
+    long countBySource(String source);
+
+    /**
+     * Per-source counts. When {@code source} is null the result covers every
+     * source; otherwise it contains only that source's row.
+     */
+    @Query("SELECT r.source, COUNT(r) FROM PersistedRecord r "
+            + "WHERE (:source IS NULL OR r.source = :source) "
+            + "GROUP BY r.source")
+    List<Object[]> countGroupedBySource(@Param("source") String source);
+
+    /**
+     * Per-type counts, optionally restricted to one source. Used by the
+     * analytics stats endpoint so type distribution does not require loading
+     * every record into the JVM.
+     */
+    @Query("SELECT r.type, COUNT(r) FROM PersistedRecord r "
+            + "WHERE (:source IS NULL OR r.source = :source) "
+            + "GROUP BY r.type")
+    List<Object[]> countGroupedByType(@Param("source") String source);
+
+    /**
+     * Bounded window of the most recent records (newest first), optionally
+     * restricted to one source. The {@link Pageable} is used purely as a
+     * limit; the ordering is fixed in the query so callers cannot accidentally
+     * turn the bounded window into a full-table scan.
+     */
+    @Query("SELECT r FROM PersistedRecord r "
+            + "WHERE (:source IS NULL OR r.source = :source) "
+            + "ORDER BY r.ingestedAt DESC, r.id DESC")
+    List<PersistedRecord> findRecentRecords(@Param("source") String source, Pageable pageable);
 }

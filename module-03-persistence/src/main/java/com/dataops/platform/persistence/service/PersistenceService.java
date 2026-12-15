@@ -5,6 +5,7 @@ import com.dataops.platform.persistence.repository.jpa.JpaRecordRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -23,17 +24,29 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class PersistenceService {
 
+    /**
+     * Fallback limit for {@link #findRecentRecords(String, int)} when a caller
+     * passes a non-positive value.
+     */
+    private static final int DEFAULT_RECENT_RECORD_LIMIT = 5_000;
+
     private final JpaRecordRepository jpaRepo;
 
     @Transactional
-    @CacheEvict(cacheNames = "records-by-source", key = "#source")
+    @Caching(evict = {
+            @CacheEvict(cacheNames = "records-by-source", key = "#source"),
+            @CacheEvict(cacheNames = {"analytics-stats", "analytics-sorted"}, allEntries = true)
+    })
     public PersistedRecord saveViaJpa(String source, String type, Map<String, Object> payload) {
         PersistedRecord record = buildRecord(source, type, payload);
         return jpaRepo.save(record);
     }
 
     @Transactional
-    @CacheEvict(cacheNames = "records-by-source", key = "#source")
+    @Caching(evict = {
+            @CacheEvict(cacheNames = "records-by-source", key = "#source"),
+            @CacheEvict(cacheNames = {"analytics-stats", "analytics-sorted"}, allEntries = true)
+    })
     public List<PersistedRecord> saveBatchViaJpa(String source, String type, List<Map<String, Object>> payloads) {
         List<PersistedRecord> persistedRecords = new ArrayList<>(payloads.size());
         for (Map<String, Object> payload : payloads) {
@@ -124,12 +137,49 @@ public class PersistenceService {
         return jpaRepo.count();
     }
 
+    /**
+     * Count for one source, executed as a SQL {@code COUNT(*)}.
+     */
+    @Transactional(readOnly = true)
+    public long countBySource(String source) {
+        return jpaRepo.countBySource(source);
+    }
+
+    /**
+     * Per-source counts as {@code [source, count]} rows, optionally filtered to
+     * a single source. Never loads the records themselves.
+     */
+    @Transactional(readOnly = true)
+    public List<Object[]> countGroupedBySource(String source) {
+        return jpaRepo.countGroupedBySource(source);
+    }
+
+    /**
+     * Per-type counts as {@code [type, count]} rows, optionally filtered to a
+     * single source. Never loads the records themselves.
+     */
+    @Transactional(readOnly = true)
+    public List<Object[]> countGroupedByType(String source) {
+        return jpaRepo.countGroupedByType(source);
+    }
+
+    /**
+     * Bounded window of the most recent records (newest first), optionally
+     * filtered to a single source. The limit is enforced by SQL, so analytics
+     * payload-level work (averages, custom sorting) cannot grow with table size.
+     */
+    @Transactional(readOnly = true)
+    public List<PersistedRecord> findRecentRecords(String source, int limit) {
+        int effectiveLimit = limit > 0 ? limit : DEFAULT_RECENT_RECORD_LIMIT;
+        return jpaRepo.findRecentRecords(source, PageRequest.of(0, effectiveLimit));
+    }
+
     private PersistedRecord buildRecord(String source, String type, Map<String, Object> payload) {
-        return PersistedRecord.builder()
-                .source(source)
-                .type(type)
-                .ingestedAt(LocalDateTime.now())
-                .payload(Map.copyOf(payload))
-                .build();
+        PersistedRecord record = new PersistedRecord();
+        record.setSource(source);
+        record.setType(type);
+        record.setIngestedAt(LocalDateTime.now());
+        record.setPayload(Map.copyOf(payload));
+        return record;
     }
 }

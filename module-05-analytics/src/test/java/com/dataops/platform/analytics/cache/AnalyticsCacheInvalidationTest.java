@@ -3,7 +3,9 @@ package com.dataops.platform.analytics.cache;
 import com.dataops.platform.analytics.service.AggregationEngine;
 import com.dataops.platform.analytics.service.AnalyticsService;
 import com.dataops.platform.common.model.DataRecord;
-import com.dataops.platform.inmemory.service.InMemoryStorageService;
+import com.dataops.platform.persistence.entity.PersistedRecord;
+import com.dataops.platform.persistence.repository.jpa.JpaRecordRepository;
+import com.dataops.platform.persistence.service.PersistenceService;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,50 +18,46 @@ import org.springframework.cache.interceptor.SimpleCacheErrorHandler;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.domain.PageRequest;
 
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
- * Regression guard for the cache-invalidation contract documented on
- * {@link AnalyticsService}: writes through {@link InMemoryStorageService}
+ * Regression guard for the cache-invalidation contract: database writes through
+ * {@link PersistenceService#saveViaJpa} and {@link PersistenceService#saveBatchViaJpa}
  * must evict the {@code analytics-stats} and {@code analytics-sorted} caches
- * so newly ingested records are visible on the next read.
+ * so analytics reflects newly persisted records on the next read.
  *
- * <p>This test would have caught the time-boxed version of Bug 1 (the
- * data-consistency bug the original engagement started with) if it had been
- * written before the {@code @CacheEvict} was added on
- * {@code InMemoryStorageService.saveRecord}/{@code saveRecords}.
- *
- * <p>The test stands up a minimal Spring context with:
- * <ul>
- *   <li>Real {@link AnalyticsService} (so {@code @Cacheable} fires)</li>
- *   <li>Real {@link InMemoryStorageService} (so {@code @CacheEvict} fires)</li>
- *   <li>A {@link CaffeineCacheManager} with the same cache names as the
- *       monolith's {@code CacheConfig}</li>
- * </ul>
- * and exercises the full write → cache → read path.
+ * <p>Analytics now reads from the database (via {@link PersistenceService}),
+ * so the authoritative eviction is on database writes — not on the in-memory
+ * store. This test verifies that contract with a real Spring context so that
+ * {@code @Cacheable} and {@code @CacheEvict} are exercised through AOP proxies.
  */
-@DisplayName("Analytics cache invalidation regression guard")
+@DisplayName("Analytics cache invalidation regression guard (DB-backed)")
 class AnalyticsCacheInvalidationTest {
 
     private AnnotationConfigApplicationContext context;
-    private InMemoryStorageService storage;
+    private JpaRecordRepository repoMock;
+    private PersistenceService persistenceService;
     private AnalyticsService analytics;
 
     @BeforeEach
     void setUp() {
         context = new AnnotationConfigApplicationContext();
-        // Register beans before refresh; AnnotationConfigApplicationContext
-        // rejects multiple refreshes.
         context.register(TestConfig.class);
-        context.register(InMemoryStorageService.class, AnalyticsService.class);
         context.refresh();
 
-        storage = context.getBean(InMemoryStorageService.class);
+        repoMock = context.getBean(JpaRecordRepository.class);
+        persistenceService = context.getBean(PersistenceService.class);
         analytics = context.getBean(AnalyticsService.class);
     }
 
@@ -71,108 +69,140 @@ class AnalyticsCacheInvalidationTest {
     }
 
     @Test
-    @DisplayName("Ingest → analytics stats reflect new data on next call (cache evicted on write)")
-    void statsReflectNewRecordImmediately() {
-        // Prime the cache with one record.
-        DataRecord seed = record("1", "src", 1.0);
-        storage.saveRecord(seed);
+    @DisplayName("DB write via saveViaJpa evicts analytics-stats cache")
+    void statsEvictedOnDbWrite() {
+        stubStats("src", 1L, List.of(newPersistedRecord(1L, "src", "JSON", 1.0)));
 
-        Map<String, Object> before = analytics.getStats(storage.findAllRecords(), "src");
+        // Prime the cache.
+        Map<String, Object> before = analytics.getStats("src");
         assertEquals(1, ((Number) before.get("count")).intValue(),
                 "Seeded cache should show count=1");
 
-        // Ingest a new record — must evict the cache.
-        DataRecord fresh = record("2", "src", 2.0);
-        storage.saveRecord(fresh);
+        // Write a new record via PersistenceService — must evict the cache.
+        persistenceService.saveViaJpa("api", "JSON", Map.of("value", 2.0));
 
-        Map<String, Object> after = analytics.getStats(storage.findAllRecords(), "src");
+        // Next read must reflect the write (cache was evicted).
+        stubStats("src", 2L, List.of(
+                newPersistedRecord(1L, "src", "JSON", 1.0),
+                newPersistedRecord(2L, "src", "JSON", 2.0)));
+        Map<String, Object> after = analytics.getStats("src");
         assertEquals(2, ((Number) after.get("count")).intValue(),
-                "After ingest, stats count must reflect the new record immediately. "
-                        + "If this fails, the @CacheEvict on InMemoryStorageService.saveRecord "
-                        + "is missing or wrong — this would be the original Bug 1 in time-boxed form.");
+                "After DB write, stats count must reflect the new record immediately. "
+                        + "If this fails, @CacheEvict on PersistenceService.saveViaJpa is missing or wrong.");
     }
 
     @Test
-    @DisplayName("Ingest → analytics sorted reflects new data on next call")
-    void sortedReflectsNewRecordImmediately() {
-        storage.saveRecord(record("1", "src", 30.0));
-        storage.saveRecord(record("2", "src", 10.0));
+    @DisplayName("DB write via saveBatchViaJpa evicts analytics-sorted cache")
+    void sortedEvictedOnDbWrite() {
+        stubStats("src", 0L, List.of());
+        whenRecentRecords("src", List.of(
+                newPersistedRecord(1L, "src", "JSON", 30.0),
+                newPersistedRecord(2L, "src", "JSON", 10.0)));
 
-        // Prime cache
-        List<DataRecord> sortedBefore = analytics.getSortedData(
-                storage.findAllRecords(), "src", "quicksort");
+        // Prime cache.
+        List<DataRecord> sortedBefore = analytics.getSortedData("src", "quicksort");
         assertEquals(2, sortedBefore.size());
 
-        storage.saveRecord(record("3", "src", 20.0));
+        // Write new records — must evict the cache.
+        persistenceService.saveBatchViaJpa("api", "JSON",
+                List.of(Map.of("value", 20.0)));
 
-        List<DataRecord> sortedAfter = analytics.getSortedData(
-                storage.findAllRecords(), "src", "quicksort");
+        // Next read must reflect the write.
+        whenRecentRecords("src", List.of(
+                newPersistedRecord(1L, "src", "JSON", 30.0),
+                newPersistedRecord(2L, "src", "JSON", 10.0),
+                newPersistedRecord(3L, "src", "JSON", 20.0)));
+        List<DataRecord> sortedAfter = analytics.getSortedData("src", "quicksort");
         assertEquals(3, sortedAfter.size(),
-                "After ingest, sorted result must reflect the new record. "
-                        + "If this fails, the @CacheEvict for analytics-sorted is missing.");
+                "After DB write, sorted result must reflect new records. "
+                        + "If this fails, @CacheEvict for analytics-sorted is missing.");
     }
 
     @Test
-    @DisplayName("Ingest for a different source evicts the global (source=null) stats cache too")
-    void ingestEvictsGlobalStatsCache() {
-        // Prime global (source=null) stats
-        storage.saveRecord(record("1", "src-a", 1.0));
-        Map<String, Object> globalBefore = analytics.getStats(storage.findAllRecords(), null);
+    @DisplayName("Global (source=null) stats cache is evicted by any DB write")
+    void globalStatsEvictedOnDbWrite() {
+        stubStats(null, 1L, List.of(newPersistedRecord(1L, "src-a", "JSON", 1.0)));
+        whenRecentRecords(null, List.of(newPersistedRecord(1L, "src-a", "JSON", 1.0)));
+
+        Map<String, Object> globalBefore = analytics.getStats(null);
         assertEquals(1, ((Number) globalBefore.get("count")).intValue());
 
-        // Ingest under a NEW source — must evict the global cache too (allEntries=true).
-        storage.saveRecord(record("2", "src-b", 2.0));
+        // Write under a new source — must evict global cache (allEntries=true).
+        persistenceService.saveViaJpa("src-b", "JSON", Map.of("value", 2.0));
 
-        Map<String, Object> globalAfter = analytics.getStats(storage.findAllRecords(), null);
+        stubStats(null, 2L, List.of(
+                newPersistedRecord(1L, "src-a", "JSON", 1.0),
+                newPersistedRecord(2L, "src-b", "JSON", 2.0)));
+        whenRecentRecords(null, List.of(
+                newPersistedRecord(1L, "src-a", "JSON", 1.0),
+                newPersistedRecord(2L, "src-b", "JSON", 2.0)));
+
+        Map<String, Object> globalAfter = analytics.getStats(null);
         assertEquals(2, ((Number) globalAfter.get("count")).intValue(),
-                "Global stats must reflect new records across all sources after eviction. "
-                        + "If this fails, allEntries=true is missing on the @CacheEvict.");
+                "Global stats must reflect new records after eviction. "
+                        + "If this fails, allEntries=true is missing on @CacheEvict.");
     }
 
     @Test
-    @DisplayName("Second identical call without ingest returns cached result (cache is not always missed)")
-    void cacheHitWhenNoIngest() {
-        storage.saveRecord(record("1", "src", 1.0));
-        storage.saveRecord(record("2", "src", 2.0));
+    @DisplayName("Second identical call without write returns cached result")
+    void cacheHitWhenNoWrite() {
+        stubStats("src", 2L, List.of(
+                newPersistedRecord(1L, "src", "JSON", 1.0),
+                newPersistedRecord(2L, "src", "JSON", 2.0)));
 
-        Map<String, Object> first = analytics.getStats(storage.findAllRecords(), "src");
-        Map<String, Object> second = analytics.getStats(storage.findAllRecords(), "src");
+        Map<String, Object> first = analytics.getStats("src");
+        Map<String, Object> second = analytics.getStats("src");
 
-        // Sanity: both calls return the same value. The second being a cache
-        // hit is verified by the InMemoryStorageService.record count not
-        // changing between calls — i.e., we're proving the cache wiring is
-        // exercised rather than proving the engine was called once.
         assertEquals(((Number) first.get("count")).intValue(),
                 ((Number) second.get("count")).intValue(),
                 "Identical consecutive reads return identical stats — proves the cache layer is in the path");
     }
 
-    private static DataRecord record(String id, String source, double value) {
-        return DataRecord.builder()
-                .key(id)
-                .source(source)
-                .type("JSON")
-                .payload(Map.of("value", value))
-                .timestamp(Instant.now())
-                .build();
+    private void stubStats(String source, long count, List<PersistedRecord> recent) {
+        if (source == null) {
+            when(repoMock.count()).thenReturn(count);
+        } else {
+            when(repoMock.countBySource(source)).thenReturn(count);
+        }
+        when(repoMock.countGroupedBySource(source))
+                .thenReturn(Collections.singletonList(new Object[]{source == null ? "all" : source, count}));
+        when(repoMock.countGroupedByType(source))
+                .thenReturn(Collections.singletonList(new Object[]{"JSON", count}));
+        whenRecentRecords(source, recent);
+    }
+
+    private void whenRecentRecords(String source, List<PersistedRecord> records) {
+        when(repoMock.findRecentRecords(anyString(), any(PageRequest.class)))
+                .thenReturn(records);
+    }
+
+    private static PersistedRecord newPersistedRecord(long id, String source, String type, double value) {
+        PersistedRecord r = new PersistedRecord();
+        r.setId(id);
+        r.setSource(source);
+        r.setType(type);
+        r.setIngestedAt(Instant.now().atZone(java.time.ZoneId.systemDefault()).toLocalDateTime());
+        r.setPayload(Map.of("value", value));
+        return r;
     }
 
     /**
      * Minimal Spring config mirroring the monolith's CacheConfig — same cache
-     * names so the {@code @CacheEvict} on {@code InMemoryStorageService.saveRecord}
-     * has caches to evict. ApplicationEventPublisher is auto-provided by the
-     * context (Spring ships a default no-op implementation).
+     * names so the {@code @CacheEvict} on {@code PersistenceService.saveViaJpa}
+     * has caches to evict.
      */
     @Configuration
     @EnableCaching
     static class TestConfig {
 
         @Bean
-        public CacheManager cacheManager() {
-            CaffeineCacheManager manager = new CaffeineCacheManager();
-            manager.setCaffeine(Caffeine.newBuilder().maximumSize(1000));
-            manager.setCacheNames(List.of("analytics-stats", "analytics-sorted"));
-            return manager;
+        public JpaRecordRepository jpaRecordRepository() {
+            return mock(JpaRecordRepository.class);
+        }
+
+        @Bean
+        public PersistenceService persistenceService(JpaRecordRepository repo) {
+            return new PersistenceService(repo);
         }
 
         @Bean
@@ -180,9 +210,19 @@ class AnalyticsCacheInvalidationTest {
             return new AggregationEngine();
         }
 
-        /**
-         * Don't blow up if a cache lookup fails — surface it as a cache miss.
-         */
+        @Bean
+        public AnalyticsService analyticsService(PersistenceService ps, AggregationEngine engine) {
+            return new AnalyticsService(engine, ps);
+        }
+
+        @Bean
+        public CacheManager cacheManager() {
+            CaffeineCacheManager manager = new CaffeineCacheManager();
+            manager.setCaffeine(Caffeine.newBuilder().maximumSize(1000));
+            manager.setCacheNames(List.of("analytics-stats", "analytics-sorted", "records-by-source"));
+            return manager;
+        }
+
         @Bean
         public org.springframework.cache.interceptor.CacheErrorHandler cacheErrorHandler() {
             return new SimpleCacheErrorHandler();
