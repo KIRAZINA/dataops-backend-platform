@@ -5,16 +5,18 @@
 ![Docker Ready](https://img.shields.io/badge/Docker-ready-blue.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
-Production-ready multi-module Spring Boot monolith for data ingestion, storage, analytics, export, and operational monitoring.
+Production-ready multi-module Spring Boot platform for data ingestion, durable storage, analytics, chunked export, and operational monitoring.
 
 ## What It Does
 
-- Ingests JSON, CSV, XML, and uploaded files
-- Stores data in memory and persists it to H2
-- Exposes paginated record browsing and analytics endpoints
-- Exports data as JSON and CSV
-- Ships with Swagger/OpenAPI, actuator health, Prometheus metrics, and Docker support
-- Includes Apache Kafka integration for event streaming (disabled by default)
+- Ingests JSON, CSV, XML, and uploaded files through `/api/v1/ingest/*` (authenticated with `X-API-Key`)
+- Persists every record to **PostgreSQL via JPA + Flyway**, which is the primary source of truth (H2 is used for local/dev and tests)
+- Mirrors recent records into a **bounded in-memory store** (`app.inmemory.max-records`, FIFO eviction when full) for low-latency reads
+- Runs **analytics against the database** with Caffeine caching (`analytics-stats`, `analytics-sorted`)
+- Exports records in **chunks** as JSON, CSV, or a custom binary stream (`app.export.chunk-size`)
+- Writes each ingest to a **transactional outbox** table and, when Kafka is enabled, publishes to the `dataops-raw-ingest` topic
+- Operates the outbox and its dead-letter queue through dedicated management endpoints
+- Ships with Swagger/OpenAPI, actuator health, Prometheus metrics, and Docker Compose support
 - Provides AOP-based logging for operational monitoring
 
 ## Stack
@@ -22,19 +24,33 @@ Production-ready multi-module Spring Boot monolith for data ingestion, storage, 
 - Java 17+
 - Spring Boot 3.3.4
 - Spring Web + Spring Data JPA
-- H2 + Flyway
+- PostgreSQL + Flyway (primary source of truth); H2 for local/dev and tests
+- Caffeine (analytics response caching)
 - Jackson / Jackson XML
 - springdoc OpenAPI
 - Micrometer + Actuator + Prometheus
-- Docker
-- Apache Kafka
+- Apache Kafka (optional, KRaft, disabled by default)
+- Testcontainers (Docker-gated integration tests)
+- Docker / Docker Compose
 - Aspect-Oriented Programming (AOP)
+
+## Architecture Overview
+
+**Storage.** `PersistenceService` writes records to PostgreSQL through `JpaRecordRepository`. Flyway owns the schema (migrations `V1`/`V2`, including the `outbox_event` table) and Hibernate runs in `validate` mode so it never mutates the schema. `InMemoryStorageService` is a bounded, real-time mirror: it caps records at `app.inmemory.max-records` and evicts the oldest entry (FIFO) when the cap is exceeded.
+
+**Analytics.** `AnalyticsService` queries the database (not the in-memory mirror) for `countBySource`, `countGroupedBySource`, `countGroupedByType`, and recent records. Results are cached with Caffeine under `analytics-stats` and `analytics-sorted`; `PersistenceService` evicts those caches on every save so analytics stay consistent with the database.
+
+**Export.** `FileExportService` streams `/json`, `/csv`, and `/binary` exports in chunks of `app.export.chunk-size` so large result sets don't buffer in memory.
+
+**Authentication.** All `/api/**` endpoints require the `X-API-Key` header. The key is compared in constant time and is accepted **only via the header** — query-parameter keys (e.g. `?apiKey=`) are rejected with `401` to avoid leaking credentials into access logs, proxy logs, and browser history. The app refuses to boot in non-`dev`/`local`/`test` profiles without a configured key (`API_KEY` env var or `app.security.api-key`).
+
+**Kafka (optional).** When `APP_KAFKA_ENABLED=true`, `KafkaDataProducer` publishes each outbox event to the `dataops-raw-ingest` topic and `OutboxRelayService` polls PENDING outbox rows, awaits broker acknowledgement, and flips rows to `PUBLISHED`/`FAILED`. When disabled (default), `NoOpKafkaProducer` handles the path and no broker traffic is produced.
 
 ## Quick Start
 
 ### Local
 
-A non-empty API key is **required** at startup (the app refuses to boot without one outside of `dev`/`local`/`test` profiles). The key must be supplied via the `API_KEY` environment variable. In a fresh clone this is the most common reason the app fails to start.
+A non-empty API key is **required** at startup (the app refuses to boot without one outside of `dev`/`local`/`test` profiles). The key must be supplied via the `API_KEY` environment variable.
 
 Windows:
 
@@ -56,18 +72,13 @@ export API_KEY="your-secret-key"   # Windows PowerShell: $env:API_KEY = "your-se
 ./mvnw -pl dataops-platform-monolith spring-boot:run
 ```
 
-Windows Maven Wrapper:
-
-```powershell
-$env:API_KEY = "your-secret-key"
-.\mvnw.cmd -pl dataops-platform-monolith spring-boot:run
-```
-
 Once the app is up, authenticated calls must send the same key:
 
 ```bash
 curl -H "X-API-Key: your-secret-key" http://localhost:8080/api/v1/ingest/json -d '{"value":42}' -H 'Content-Type: application/json'
 ```
+
+The key is accepted **only** via the `X-API-Key` header; `?apiKey=...` query parameters are rejected with `401`.
 
 For local-only experimentation you can start the app with the `dev` profile and skip the key:
 
@@ -75,20 +86,28 @@ For local-only experimentation you can start the app with the `dev` profile and 
 SPRING_PROFILES_ACTIVE=dev ./mvnw -pl dataops-platform-monolith spring-boot:run
 ```
 
-### Docker
+### Docker Compose
 
-`docker-compose` will fail fast if `API_KEY` is not set in the shell environment — it is the only required variable for the app container:
+Standard startup (PostgreSQL-backed, Kafka disabled):
 
 ```bash
 export API_KEY="your-secret-key"
-docker compose up --build
+docker compose up -d
 ```
 
-Or with plain Docker:
+Kafka-enabled startup (KRaft broker, no Zookeeper):
+
+```bash
+APP_KAFKA_ENABLED=true docker compose --profile kafka up -d
+```
+
+The compose file adds a `pg_isready` healthcheck to `postgres` and starts `dataops-monolith` only after Postgres is healthy (`depends_on: postgres: condition: service_healthy`). The `kafka` service runs under the `kafka` profile on port `9092`, and the monolith wires `SPRING_KAFKA_BOOTSTRAP_SERVERS` to `kafka:9092` by default.
+
+Or with plain Docker (H2-backed, for local experimentation):
 
 ```bash
 docker build -t dataops-platform .
-docker run --rm -p 8080:8080 -e API_KEY="your-secret-key" dataops-platform
+docker run --rm -p 8080:8080 -e API_KEY="your-secret-key" -e SPRING_DATASOURCE_URL=jdbc:h2:file:/app/data/dataops dataops-platform
 ```
 
 ## Build
@@ -97,6 +116,12 @@ Run tests:
 
 ```bash
 ./mvnw test
+```
+
+Docker-gated integration tests (Testcontainers-backed, including `OutboxKafkaEndToEndIT`) are skipped by default; enable them with:
+
+```bash
+./mvnw test -DrunDockerIT=true
 ```
 
 Create the packaged jar:
@@ -128,6 +153,14 @@ API highlights:
 - `GET /api/v1/analytics/sorted`
 - `GET /api/v1/storage/export/json`
 - `GET /api/v1/storage/export/csv`
+- `GET /api/v1/storage/export/binary`
+
+### Outbox & Dead-Letter Queue (all under `/api/v1/outbox`, require `X-API-Key`)
+
+- `GET /api/v1/outbox/stats` — counts per lifecycle state (`PENDING`, `PUBLISHED`, `FAILED`)
+- `GET /api/v1/outbox/failed` — paginated, oldest-first view of dead-lettered events
+- `POST /api/v1/outbox/{id}/retry` — requeue a single failed event back to `PENDING`
+- `POST /api/v1/outbox/failed/retry` — requeue every failed event in one action
 
 ## Project Layout
 
@@ -191,10 +224,10 @@ Validation failures (`@Max`, `@Min`, `@Size`, unknown `sortBy`/`sortDir`,
 
 ## Notes
 
-- **Kafka** is disabled by default. When `app.kafka.enabled=false` (the default), a `NoOpKafkaProducer` bean is loaded and `publish()` calls are logged but produce no broker traffic — proven by `NoOpKafkaProducerIT`. Set `APP_KAFKA_ENABLED=true` (or `app.kafka.enabled: true`) to switch to the real `KafkaDataProducer`, which sends ingested records to the `dataops-raw-ingest` topic. An actual broker must be reachable for publishes to succeed; the end-to-end path is exercised by `KafkaEndToEndIT` (Testcontainers-backed, gated by `-DrunDockerIT=true`).
-- The default database is file-backed H2; production uses Postgres via `docker-compose.yml`.
+- **Kafka** is disabled by default. When `app.kafka.enabled=false` (the default), a `NoOpKafkaProducer` bean is loaded and `publish()` calls are logged but produce no broker traffic — proven by `NoOpKafkaProducerIT`. Set `APP_KAFKA_ENABLED=true` (or `app.kafka.enabled: true`) to switch to the real `KafkaDataProducer`, which sends ingested records to the `dataops-raw-ingest` topic. The end-to-end outbox-to-Kafka path is exercised by `OutboxKafkaEndToEndIT` (Testcontainers-backed, gated by `-DrunDockerIT=true`).
+- **PostgreSQL via JPA + Flyway** is the primary source of truth; the default database for local runs is file-backed H2, and production uses Postgres via `docker-compose.yml`.
+- `InMemoryStorageService` is a bounded real-time mirror (`app.inmemory.max-records`), not the system of record.
 - `/api/v1/storage/export/binary` returns a custom binary stream produced by `BinaryRecordSerializer` (length-prefixed record frames). Round-trippable via `BinaryRecordSerializer.readRecord()`.
-- Recent architectural improvements include persistence consolidation and enhanced error handling
 
 ## License
 
