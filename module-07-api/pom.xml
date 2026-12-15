@@ -13,6 +13,14 @@
     <name>Module 07 - API Gateway - Documentation</name>
 
     <dependencies>
+        <!-- Shared domain exceptions (RecordValidationException, ValidationIssue)
+             surfaced by the global API error handler. -->
+        <dependency>
+            <groupId>com.dataops.platform</groupId>
+            <artifactId>module-00-common-models</artifactId>
+            <version>0.0.1-SNAPSHOT</version>
+        </dependency>
+
         <!-- Spring Boot -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -40,12 +48,6 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
-        </dependency>
-
-        <dependency>
-            <groupId>com.giffing.bucket4j.spring.boot.starter</groupId>
-            <artifactId>bucket4j-spring-boot-starter</artifactId>
-            <version>0.11.0</version>
         </dependency>
 
         <!-- Logging -->

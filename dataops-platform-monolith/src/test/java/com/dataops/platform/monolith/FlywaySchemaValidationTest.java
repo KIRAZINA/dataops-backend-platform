@@ -1,0 +1,117 @@
+package com.dataops.platform.monolith;
+
+import com.dataops.platform.persistence.entity.PersistedRecord;
+import com.dataops.platform.persistence.service.PersistenceService;
+import com.dataops.platform.streaming.outbox.OutboxEvent;
+import com.dataops.platform.streaming.outbox.OutboxRepository;
+import com.dataops.platform.streaming.outbox.OutboxStatus;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
+import org.flywaydb.core.api.MigrationState;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Proves the application can boot with Flyway owning the schema and Hibernate
+ * running in {@code validate} mode.
+ *
+ * <p>Before Iteration 3 the monolith used {@code ddl-auto: update}, so schema
+ * drift was silently "fixed" by Hibernate. This test runs the real Flyway
+ * migrations {@code V1} (records) and {@code V2} (outbox) against H2 and fails
+ * if any entity mapping no longer matches the migrated columns.
+ */
+@SpringBootTest(
+        classes = DataOpsMonolithApplication.class,
+        webEnvironment = SpringBootTest.WebEnvironment.MOCK,
+        properties = {
+                "spring.datasource.url=jdbc:h2:mem:flyway-schema-validate;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE",
+                "spring.datasource.driver-class-name=org.h2.Driver",
+                "spring.datasource.username=sa",
+                "spring.datasource.password=",
+                "spring.jpa.hibernate.ddl-auto=validate",
+                "spring.jpa.database-platform=org.hibernate.dialect.H2Dialect",
+                "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect",
+                "spring.jpa.properties.hibernate.format_sql=false",
+                "spring.flyway.enabled=true",
+                "spring.flyway.validate-on-migrate=true",
+                "app.kafka.enabled=false",
+                "API_KEY=test-key"
+        })
+@DisplayName("Flyway-managed schema + Hibernate validate on H2")
+class FlywaySchemaValidationTest {
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private Environment environment;
+
+    @Autowired
+    private PersistenceService persistenceService;
+
+    @Autowired
+    private OutboxRepository outboxRepository;
+
+    @Autowired
+    private Flyway flyway;
+
+    @Test
+    @DisplayName("Context starts with ddl-auto=validate and both migrated tables present")
+    void contextLoadsWithValidateMode() {
+        assertEquals("validate", environment.getProperty("spring.jpa.hibernate.ddl-auto"),
+                "the monolith must validate the schema, never update it");
+
+        Integer tables = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES "
+                        + "WHERE TABLE_NAME IN ('PERSISTED_RECORD', 'OUTBOX_EVENT')",
+                Integer.class);
+        assertEquals(2, tables, "Flyway must have created both tables before JPA validation");
+    }
+
+    @Test
+    @DisplayName("Flyway applied V1 and V2 successfully")
+    void flywayAppliedBothMigrations() {
+        MigrationInfo[] applied = flyway.info().applied();
+
+        List<String> versions = Arrays.stream(applied)
+                .map(info -> info.getVersion().getVersion())
+                .toList();
+        assertEquals(List.of("1", "2"), versions, "both migrations must be applied in order");
+        assertTrue(Arrays.stream(applied).allMatch(info -> info.getState() == MigrationState.SUCCESS),
+                "every Flyway migration must have succeeded");
+    }
+
+    @Test
+    @DisplayName("Entities round-trip against the Flyway-created TEXT/VARCHAR schema")
+    void entitiesRoundTripAgainstMigratedSchema() {
+        PersistedRecord saved = persistenceService.saveViaJpa(
+                "schema-validation", "JSON", Map.of("probe", true));
+        assertNotNull(saved.getId());
+        assertTrue(persistenceService.findById(saved.getId()).isPresent(),
+                "PersistedRecord must read back through the validated schema");
+
+        OutboxEvent event = outboxRepository.save(OutboxEvent.builder()
+                .aggregateId(String.valueOf(saved.getId()))
+                .eventType("SCHEMA_VALIDATION_PROBE")
+                .payload("{\"probe\":true}")
+                .status(OutboxStatus.PENDING)
+                .retries(0)
+                .build());
+        assertNotNull(event.getId());
+        assertNotNull(event.getCreatedAt(),
+                "outbox created_at must be populated by @CreationTimestamp");
+        assertEquals(1, outboxRepository.countByStatus(OutboxStatus.PENDING));
+    }
+}

@@ -8,7 +8,6 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -53,8 +52,13 @@ public class OutboxEvent {
     @Column(name = "event_type", nullable = false, length = 100)
     private String eventType;
 
-    @Lob
-    @Column(nullable = false)
+    /**
+     * Stored as SQL {@code TEXT} (see {@code V2__create_outbox_table.sql}).
+     * Deliberately not {@code @Lob}: Hibernate maps a {@code @Lob} String to
+     * JDBC {@code CLOB}, whose type code does not validate against the
+     * migrated {@code TEXT} column on H2 under {@code ddl-auto=validate}.
+     */
+    @Column(nullable = false, columnDefinition = "TEXT")
     private String payload;
 
     @Enumerated(EnumType.STRING)

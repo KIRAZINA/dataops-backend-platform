@@ -3,11 +3,14 @@ package com.dataops.platform.monolith;
 import com.dataops.platform.inmemory.service.IngestionService;
 import com.dataops.platform.persistence.repository.jpa.JpaRecordRepository;
 import com.dataops.platform.streaming.outbox.OutboxEvent;
+import com.dataops.platform.streaming.outbox.OutboxRelayService;
 import com.dataops.platform.streaming.outbox.OutboxRepository;
+import com.dataops.platform.streaming.outbox.OutboxStatus;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 
 import java.util.List;
 import java.util.Map;
@@ -21,11 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * a single {@code IngestionService.ingest} commits both the
  * {@code PersistedRecord} and its {@code OutboxEvent} row.
  *
- * <p>Status is deliberately NOT asserted: the polling relay (1s cadence, active
- * in this context because Kafka is enabled) may legitimately flip the row to
- * {@code PUBLISHED} between the ingest commit and the assertion. Row counts
- * and the aggregate linkage are stable under the relay (it never deletes
- * non-terminal rows), so those are the deterministic signals.
+ * <p>The scheduled relay is replaced with a mock so it cannot change the row
+ * between the ingest commit and the assertion. The outbox row therefore stays
+ * {@code PENDING} deterministically; relay delivery itself is covered by the
+ * module-06 unit tests.
  */
 @SpringBootTest(
         classes = DataOpsMonolithApplication.class,
@@ -48,6 +50,9 @@ class OutboxHappyPathTest {
 
     @Autowired
     private IngestionService ingestionService;
+
+    @MockBean
+    private OutboxRelayService outboxRelayService;
 
     @Autowired
     private JpaRecordRepository recordRepository;
@@ -72,6 +77,7 @@ class OutboxHappyPathTest {
                 .toList();
         assertEquals(1, rows.size(), "Exactly one outbox row must link to the ingested record");
         assertEquals("DATA_RECORD_INGESTED", rows.get(0).getEventType());
+        assertEquals(OutboxStatus.PENDING, rows.get(0).getStatus());
         assertTrue(rows.get(0).getPayload().contains("\"value\":11"));
     }
 }

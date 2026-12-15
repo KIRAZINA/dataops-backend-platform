@@ -8,7 +8,6 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -47,9 +46,18 @@ public class PersistedRecord {
     @Column(name = "ingested_at", nullable = false)
     private LocalDateTime ingestedAt;
 
-    @Lob
+    /**
+     * Stored as SQL {@code TEXT} (see {@code V1__create_record_table.sql}).
+     *
+     * <p>Deliberately not {@code @Lob}: Hibernate maps a {@code @Lob} String to
+     * JDBC {@code CLOB}, while both H2 ({@code CHARACTER LARGE OBJECT}) and
+     * PostgreSQL ({@code text} exposed as {@code VARCHAR}) report different
+     * type codes. Under {@code ddl-auto=validate} the CLOB expectation fails on
+     * H2, so the payload is mapped as a plain (long) VARCHAR whose JDBC type
+     * matches the migrated {@code TEXT} column on both databases.
+     */
     @Convert(converter = MapToJsonConverter.class)
-    @Column(nullable = false)
+    @Column(nullable = false, columnDefinition = "TEXT")
     private Map<String, Object> payload;
 
     @Column(name = "created_at", updatable = false)

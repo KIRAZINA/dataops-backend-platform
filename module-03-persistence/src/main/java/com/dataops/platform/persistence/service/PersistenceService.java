@@ -6,7 +6,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,9 +37,12 @@ public class PersistenceService {
     public List<PersistedRecord> saveBatchViaJpa(String source, String type, List<Map<String, Object>> payloads) {
         List<PersistedRecord> persistedRecords = new ArrayList<>(payloads.size());
         for (Map<String, Object> payload : payloads) {
-            persistedRecords.add(jpaRepo.save(buildRecord(source, type, payload)));
+            persistedRecords.add(buildRecord(source, type, payload));
         }
-        return persistedRecords;
+        // saveAll lets Hibernate batch the INSERTs (hibernate.jdbc.batch_size +
+        // hibernate.order_inserts in application.yml) instead of issuing one
+        // round-trip per save().
+        return jpaRepo.saveAll(persistedRecords);
     }
 
     @Transactional(readOnly = true)
@@ -46,13 +51,21 @@ public class PersistenceService {
     }
 
     /**
-     * Paged lookup that pushes skip/limit down to the database — no longer loads
-     * the full record set into memory before slicing. Use this for paginated
-     * list endpoints.
+     * Paged lookup that pushes skip/limit down to the database — it never loads
+     * the full record set into memory. This is the read primitive used by the
+     * chunked export streams.
+     *
+     * <p>When the supplied {@link Pageable} is unsorted, a deterministic
+     * {@code id ASC} order is applied so successive page reads cannot skip or
+     * duplicate rows when timestamps collide.
      */
     @Transactional(readOnly = true)
     public Page<PersistedRecord> findAllPaged(Pageable pageable) {
-        return jpaRepo.findAll(pageable);
+        Pageable effective = pageable.getSort().isSorted()
+                ? pageable
+                : PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(),
+                        Sort.by(Sort.Direction.ASC, "id"));
+        return jpaRepo.findAll(effective);
     }
 
     /**

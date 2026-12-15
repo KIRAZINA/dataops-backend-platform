@@ -1,10 +1,13 @@
 package com.dataops.platform.api.config;
 
+import com.dataops.platform.common.exception.RecordValidationException;
+import com.dataops.platform.common.exception.ValidationIssue;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -46,6 +49,52 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         body.put("error", "Bad Request");
         body.put("message", ex.getMessage());
         return new ResponseEntity<>(body, HttpStatus.BAD_REQUEST);
+    }
+
+    /**
+     * Malformed JSON/XML request bodies are rejected by Spring's message
+     * converters before the controller runs. Without this override they would
+     * receive the framework's ProblemDetail shape instead of the platform's
+     * uniform error envelope.
+     */
+    @Override
+    protected ResponseEntity<Object> handleHttpMessageNotReadable(
+            HttpMessageNotReadableException ex,
+            HttpHeaders headers,
+            HttpStatusCode status,
+            WebRequest request) {
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("timestamp", Instant.now());
+        body.put("status", HttpStatus.BAD_REQUEST.value());
+        body.put("error", "Bad Request");
+        body.put("message", "Malformed request body");
+        return new ResponseEntity<>(body, HttpStatus.BAD_REQUEST);
+    }
+
+    /**
+     * Structured validation failures from the ingestion pipeline. Returns 400
+     * (not 500) and always includes the per-field/per-row {@code errors} array
+     * so callers can fix their payload in one round-trip.
+     */
+    @ExceptionHandler(RecordValidationException.class)
+    public ResponseEntity<Object> handleRecordValidation(RecordValidationException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("timestamp", Instant.now());
+        body.put("status", HttpStatus.BAD_REQUEST.value());
+        body.put("error", "Validation Failed");
+        body.put("message", ex.getMessage());
+        body.put("errors", ex.getIssues().stream()
+                .map(GlobalExceptionHandler::formatIssue)
+                .toList());
+        return new ResponseEntity<>(body, HttpStatus.BAD_REQUEST);
+    }
+
+    private static String formatIssue(ValidationIssue issue) {
+        String location = issue.field() != null
+                ? issue.field()
+                : (issue.row() > 0 ? "row " + issue.row() : "record");
+        return location + ": " + issue.message();
     }
 
     @ExceptionHandler(IllegalStateException.class)

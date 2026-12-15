@@ -6,27 +6,42 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Polling relay that drains the {@code outbox_event} table and forwards each
  * PENDING row to Kafka.
  *
- * <h3>Failure handling</h3>
+ * <h3>Delivery guarantees</h3>
+ * The relay no longer assumes that handing a record to the producer means it
+ * reached the broker. It dispatches every event in the locked batch to obtain a
+ * {@link CompletableFuture} per event (so sends are in flight in parallel), then
+ * awaits each future individually. Only a normally-completed future (broker
+ * acknowledgement / no-op producer success) flips the row to {@code PUBLISHED}.
+ *
  * <ul>
- *   <li>Successful publish -&gt; row marked {@code PUBLISHED} (terminal).</li>
- *   <li>Failed publish + retries &lt; {@code MAX_RETRIES} -&gt; row stays
- *       {@code PENDING}, {@code retries} incremented.</li>
- *   <li>Failed publish + retries &gt;= {@code MAX_RETRIES} -&gt; row marked
- *       {@code FAILED} (terminal for the relay; operator-driven recovery is
- *       out of scope per Phase 7 §5).</li>
+ *   <li>Success -&gt; row marked {@code PUBLISHED} (terminal).</li>
+ *   <li>Failure/timeout + retries &lt; {@code max-retries} -&gt; row stays
+ *       {@code PENDING}, {@code retries} incremented; retried on the next poll.</li>
+ *   <li>Failure/timeout + retries &gt;= {@code max-retries} -&gt; row marked
+ *       {@code FAILED} and {@code dataops.outbox.failed} is incremented. FAILED
+ *       rows can be inspected/requeued through {@link OutboxController}.</li>
  * </ul>
+ *
+ * <p>Each event is handled independently: one failed event never prevents the
+ * other events in the same batch from being marked {@code PUBLISHED}.
  *
  * <p>Each batch is processed inside a single {@code @Transactional} so the
  * SELECT FOR UPDATE locks and the subsequent status updates commit together.
@@ -45,9 +60,14 @@ import java.util.List;
 @Slf4j
 public class OutboxRelayService {
 
-    private static final int MAX_RETRIES = 3;
-    private static final int BATCH_SIZE = 100;
-    private static final String RAW_INGEST_TOPIC = "dataops-raw-ingest";
+    static final int BATCH_SIZE = 100;
+    static final String RAW_INGEST_TOPIC = "dataops-raw-ingest";
+
+    @Value("${app.kafka.outbox.publish-timeout-ms:5000}")
+    private long publishTimeoutMs = 5_000L;
+
+    @Value("${app.kafka.outbox.max-retries:3}")
+    private int maxRetries = 3;
 
     private OutboxRepository outboxRepository;
     private KafkaProducer kafkaProducer;
@@ -66,6 +86,7 @@ public class OutboxRelayService {
     @Autowired(required = false)
     private ObjectMapper objectMapper;
 
+    @Autowired
     public OutboxRelayService(OutboxRepository outboxRepository, KafkaProducer kafkaProducer) {
         this.outboxRepository = outboxRepository;
         this.kafkaProducer = kafkaProducer;
@@ -83,8 +104,9 @@ public class OutboxRelayService {
     }
 
     /**
-     * Pull the next batch of PENDING rows, publish each, and update status.
-     * Public for direct invocation from tests.
+     * Pull the next batch of PENDING rows, dispatch all publishes, await each
+     * broker acknowledgement, and update status. Public for direct invocation
+     * from tests.
      */
     @Scheduled(fixedDelay = 1000)
     @Transactional
@@ -96,24 +118,38 @@ public class OutboxRelayService {
         }
         log.debug("Outbox relay picked up {} PENDING events", events.size());
 
+        // Phase 1: dispatch every event so that sends are in flight in parallel.
+        List<InFlightPublish> inFlight = new ArrayList<>(events.size());
         for (OutboxEvent event : events) {
             try {
-                publish(event);
-                event.setStatus(OutboxStatus.PUBLISHED);
-            } catch (Exception e) {
-                int newRetries = event.getRetries() + 1;
-                event.setRetries(newRetries);
-                if (newRetries >= MAX_RETRIES) {
-                    event.setStatus(OutboxStatus.FAILED);
-                    incrementFailureMetric(event);
-                    log.error("Outbox event id={} aggregate={} type={} FAILED after {} retries",
-                            event.getId(), event.getAggregateId(), event.getEventType(),
-                            MAX_RETRIES, e);
-                } else {
-                    log.warn("Outbox event id={} aggregate={} publish failed (attempt {}/{}): {}",
-                            event.getId(), event.getAggregateId(),
-                            newRetries, MAX_RETRIES, e.getMessage());
+                CompletableFuture<Void> future =
+                        kafkaProducer.publish(RAW_INGEST_TOPIC, event.getPayload());
+                if (future == null) {
+                    throw new IllegalStateException(
+                            "KafkaProducer.publish returned a null future");
                 }
+                inFlight.add(new InFlightPublish(event, future));
+            } catch (Exception e) {
+                // Synchronous failure before a future existed (e.g. producer
+                // rejected the payload outright). Handle it like an async failure.
+                handlePublishFailure(event, e, null);
+            }
+        }
+
+        // Phase 2: await each acknowledgement independently. A failure for one
+        // event must not prevent the others from being marked PUBLISHED.
+        for (InFlightPublish pending : inFlight) {
+            try {
+                pending.future().get(publishTimeoutMs, TimeUnit.MILLISECONDS);
+                pending.event().setStatus(OutboxStatus.PUBLISHED);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                handlePublishFailure(pending.event(), e, "interrupted");
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                handlePublishFailure(pending.event(), cause, null);
+            } catch (TimeoutException e) {
+                handlePublishFailure(pending.event(), e, "timed out");
             }
         }
         // Spring's @Transactional flushes dirty entities at method exit.
@@ -133,17 +169,29 @@ public class OutboxRelayService {
     }
 
     /**
-     * Publish a single event to Kafka. Extracted so the test suite can mock
-     * or assert on the publish call directly. The {@link KafkaProducer}
-     * contract is async-fire-and-forget by design; here we delegate to it
-     * without awaiting, which matches {@code KafkaDataProducer.publish()}'s
-     * semantics. The status flip to PUBLISHED is best-effort: the producer's
-     * async failure path is logged but doesn't surface here — the relay
-     * treats it as success in this version. (See Phase 7 §5: stronger
-     * guarantees are explicitly deferred.)
+     * Apply the retry policy for one event. Keeps the event {@code PENDING} and
+     * increments {@code retries} until the configured maximum is reached, at
+     * which point it becomes {@code FAILED} (terminal until an operator requeues
+     * it). {@code failureDetail} is an optional human-readable reason used in logs.
      */
-    private void publish(OutboxEvent event) {
-        kafkaProducer.publish(RAW_INGEST_TOPIC, event.getPayload());
+    private void handlePublishFailure(OutboxEvent event, Throwable cause, String failureDetail) {
+        int newRetries = event.getRetries() + 1;
+        event.setRetries(newRetries);
+        String reason = cause.getMessage() != null
+                ? cause.getMessage()
+                : cause.getClass().getSimpleName();
+        String detail = failureDetail != null ? failureDetail + " (" + reason + ")" : reason;
+        if (newRetries >= maxRetries) {
+            event.setStatus(OutboxStatus.FAILED);
+            incrementFailureMetric(event);
+            log.error("Outbox event id={} aggregate={} type={} FAILED after {} retries: {}",
+                    event.getId(), event.getAggregateId(), event.getEventType(),
+                    newRetries, detail, cause);
+        } else {
+            log.warn("Outbox event id={} aggregate={} publish failed (attempt {}/{}): {}",
+                    event.getId(), event.getAggregateId(),
+                    newRetries, maxRetries, detail);
+        }
     }
 
     private void incrementFailureMetric(OutboxEvent event) {
@@ -155,5 +203,8 @@ public class OutboxRelayService {
                 .tag("eventType", event.getEventType())
                 .register(meterRegistry)
                 .increment();
+    }
+
+    private record InFlightPublish(OutboxEvent event, CompletableFuture<Void> future) {
     }
 }

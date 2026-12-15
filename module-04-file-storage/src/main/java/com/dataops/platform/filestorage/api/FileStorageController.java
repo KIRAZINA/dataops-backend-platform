@@ -6,8 +6,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
-import java.io.IOException;
-
 @RestController
 @RequestMapping("/api/v1/storage/export")
 @RequiredArgsConstructor
@@ -16,17 +14,17 @@ public class FileStorageController {
     private final FileExportService exportService;
 
     @GetMapping("/json")
-    public ResponseEntity<StreamingResponseBody> exportJson() throws IOException {
+    public ResponseEntity<StreamingResponseBody> exportJson() {
         return exportService.exportAsJson();
     }
 
     @GetMapping("/csv")
-    public ResponseEntity<StreamingResponseBody> exportCsv() throws IOException {
+    public ResponseEntity<StreamingResponseBody> exportCsv() {
         return exportService.exportAsCsv();
     }
 
     @GetMapping("/binary")
-    public ResponseEntity<byte[]> exportBinary() throws IOException {
+    public ResponseEntity<StreamingResponseBody> exportBinary() {
         return exportService.exportAsBinary();
     }
 }

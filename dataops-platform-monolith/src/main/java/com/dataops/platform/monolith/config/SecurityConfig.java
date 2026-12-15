@@ -20,6 +20,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -97,15 +99,15 @@ public class SecurityConfig {
                 return;
             }
 
+            // API keys are accepted ONLY via the X-API-Key header. Reading them
+            // from a query parameter (e.g. ?apiKey=) would leak the credential
+            // into access logs, proxy logs, and browser history.
             String token = request.getHeader(API_KEY_HEADER);
-            if (token == null || token.isBlank()) {
-                token = request.getParameter("apiKey");
-            }
 
-            if (requiredApiKey == null || requiredApiKey.isBlank() || !requiredApiKey.equals(token)) {
-                response.setStatus(HttpStatus.UNAUTHORIZED.value());
-                response.setContentType("application/json");
-                response.getWriter().write("{\"error\":\"Unauthorized\",\"message\":\"Invalid API key\"}");
+            if (requiredApiKey == null || requiredApiKey.isBlank()
+                    || token == null || token.isBlank()
+                    || !constantTimeEquals(requiredApiKey, token)) {
+                writeUnauthorized(response);
                 return;
             }
 
@@ -113,6 +115,22 @@ public class SecurityConfig {
                     new UsernamePasswordAuthenticationToken("api-key", null, Collections.emptyList())
             );
             filterChain.doFilter(request, response);
+        }
+
+        /**
+         * Compares two secrets in constant time to avoid leaking information
+         * about the expected key through response-timing differences.
+         */
+        private static boolean constantTimeEquals(String expected, String actual) {
+            return MessageDigest.isEqual(
+                    expected.getBytes(StandardCharsets.UTF_8),
+                    actual.getBytes(StandardCharsets.UTF_8));
+        }
+
+        private static void writeUnauthorized(HttpServletResponse response) throws IOException {
+            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+            response.setContentType("application/json");
+            response.getWriter().write("{\"error\":\"Unauthorized\",\"message\":\"Invalid API key\"}");
         }
     }
 }

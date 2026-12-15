@@ -1,5 +1,6 @@
 package com.dataops.platform.common.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -32,7 +33,12 @@ public class DataRecord {
     @Builder.Default
     private Instant timestamp = Instant.now();
 
-    @JsonProperty("id")
+    /**
+     * Convenience alias for {@link #getKey()} kept for Java API compatibility.
+     * It is not a Jackson property; {@link #getKey()} is the single source of
+     * the JSON {@code id} field, which avoids a duplicate-getter conflict.
+     */
+    @JsonIgnore
     public String id() { return key; }
 
     @JsonProperty("ingested_at")

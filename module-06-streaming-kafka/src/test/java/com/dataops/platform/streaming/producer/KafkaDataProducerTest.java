@@ -17,10 +17,13 @@ import org.apache.kafka.clients.producer.RecordMetadata;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -29,7 +32,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("KafkaDataProducer unit tests")
+@DisplayName("KafkaDataProducer delivery-future unit tests")
 class KafkaDataProducerTest {
 
     @Mock
@@ -63,7 +66,7 @@ class KafkaDataProducerTest {
     /**
      * Build a fully-stubbed {@link SendResult} with non-null metadata so the
      * producer's success log path ({@code result.getRecordMetadata().offset()})
-     * doesn't NPE in the test.
+     * doesn't NPE.
      */
     private SendResult<String, DataRecord> stubSendResult() {
         SendResult<String, DataRecord> result = mock(SendResult.class);
@@ -73,116 +76,137 @@ class KafkaDataProducerTest {
     }
 
     @Test
-    @DisplayName("Successful publish increments kafka.records.published and does not propagate")
-    void successfulPublish() {
-        // CompletableFuture.completedFuture(...) is already-done, so the
-        // whenComplete callback runs synchronously on the calling thread
-        // (per CompletableFuture contract: callback fires inline if the
-        // future is complete at the time whenComplete is invoked).
+    @DisplayName("Broker ack: returned future completes normally and kafka.records.published increments")
+    void successfulPublishReturnsCompletedFuture() throws Exception {
         SendResult<String, DataRecord> result = stubSendResult();
-        CompletableFuture<SendResult<String, DataRecord>> completedFuture =
-                CompletableFuture.completedFuture(result);
+        when(kafkaTemplate.send(eq("topic-x"), eq("k1"), any(DataRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(result));
         DataRecord record = record("k1");
-        when(kafkaTemplate.send(eq("topic-x"), eq("k1"), eq(record)))
-                .thenReturn(completedFuture);
 
-        producer.publish("topic-x", record);
+        CompletableFuture<Void> future = producer.publish("topic-x", record);
 
-        // No waiting needed — callback already ran on the calling thread.
-        verify(kafkaTemplate).send(eq("topic-x"), eq("k1"), eq(record));
+        assertNotNull(future, "publish must return a future");
+        assertTrue(future.isDone(), "already-acked send future must be complete");
+        assertFalse(future.isCompletedExceptionally(), "ack must complete normally");
+        assertNull(future.get(), "successful future yields null");        verify(kafkaTemplate).send(eq("topic-x"), eq("k1"), eq(record));
         assertEquals(1.0, countFor("kafka.records.published"), 0.0001);
         assertEquals(0.0, countFor("kafka.records.failed"), 0.0001);
     }
 
     @Test
-    @DisplayName("Synchronous KafkaTemplate.send() throwing is caught, counted as failed, and not propagated")
-    void synchronousFailureIsCountedAndSwallowed() {
-        DataRecord record = record("k2");
-        when(kafkaTemplate.send(any(String.class), any(String.class), any(DataRecord.class)))
-                .thenThrow(new RuntimeException("kafka broker down"));
-
-        assertDoesNotThrow(() -> producer.publish("topic-x", record),
-                "Synchronous Kafka failure must NOT propagate to caller");
-
-        assertEquals(1.0, countFor("kafka.records.failed"), 0.0001);
-    }
-
-    @Test
-    @DisplayName("Asynchronous send-result failure is counted as failed and not propagated")
-    void asynchronousFailureIsCounted() {
+    @DisplayName("Async broker failure: returned future completes exceptionally and is counted")
+    void asynchronousBrokerFailureCompletesExceptionally() {
         RuntimeException failure = new RuntimeException("kafka async failure");
-        // Pre-failed future: completeExceptionally on a completed-future-shaped
-        // instance. Using completedFuture() with the result null and then
-        // explicitly completing exceptionally doesn't work — use a future that
-        // is already failed.
-        CompletableFuture<SendResult<String, DataRecord>> failedFuture =
-                CompletableFuture.failedFuture(failure);
-        DataRecord record = record("k3");
         when(kafkaTemplate.send(any(String.class), any(String.class), any(DataRecord.class)))
-                .thenReturn(failedFuture);
+                .thenReturn(CompletableFuture.failedFuture(failure));
 
-        assertDoesNotThrow(() -> producer.publish("topic-x", record),
-                "Async Kafka failure must NOT propagate to caller");
+        CompletableFuture<Void> future = producer.publish("topic-x", record("k3"));
 
-        // whenComplete fires synchronously on a pre-failed future — no waiting needed.
+        assertTrue(future.isCompletedExceptionally(),
+                "broker rejection must surface through the returned future");
+        ExecutionException thrown = assertThrows(ExecutionException.class, future::get);
+        assertEquals(failure, thrown.getCause());
+        assertEquals(1.0, countFor("kafka.records.failed"), 0.0001);
+        assertEquals(0.0, countFor("kafka.records.published"), 0.0001);
+    }
+
+    @Test
+    @DisplayName("Synchronous KafkaTemplate.send() throw: converted to an exceptionally-completed future")
+    void synchronousFailureIsReturnedAsFailedFuture() {
+        RuntimeException failure = new RuntimeException("kafka broker down");
+        when(kafkaTemplate.send(any(String.class), any(String.class), any(DataRecord.class)))
+                .thenThrow(failure);
+
+        CompletableFuture<Void> future = producer.publish("topic-x", record("k2"));
+
+        assertTrue(future.isCompletedExceptionally(),
+                "synchronous failure must not be swallowed or thrown; it must ride the future");
+        ExecutionException thrown = assertThrows(ExecutionException.class, future::get);
+        assertEquals(failure, thrown.getCause());
         assertEquals(1.0, countFor("kafka.records.failed"), 0.0001);
     }
 
     @Test
-    @DisplayName("Mixed success and failure produce independent counter tags")
+    @DisplayName("Raw JSON payload is deserialized, delegated, and returns the send future")
+    void rawJsonPayloadDelegatesAndReturnsFuture() {
+        SendResult<String, DataRecord> result = stubSendResult();
+        when(kafkaTemplate.send(eq("topic-x"), eq("raw"), any(DataRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(result));
+        String json = "{\"id\":\"raw\",\"source\":\"api\",\"type\":\"JSON\",\"data\":{\"v\":1}}";
+
+        CompletableFuture<Void> future = producer.publish("topic-x", json);
+
+        assertFalse(future.isCompletedExceptionally());
+        verify(kafkaTemplate).send(eq("topic-x"), eq("raw"), any(DataRecord.class));
+    }
+
+    @Test
+    @DisplayName("Invalid raw JSON payload completes exceptionally instead of throwing")
+    void invalidRawJsonPayloadCompletesExceptionally() {
+        CompletableFuture<Void> future = producer.publish("topic-x", "not-json");
+
+        assertTrue(future.isCompletedExceptionally());
+        assertEquals(1.0, countFor("kafka.records.failed"), 0.0001);
+    }
+
+    @Test
+    @DisplayName("Blank raw JSON payload completes exceptionally instead of throwing")
+    void blankRawJsonPayloadCompletesExceptionally() {
+        CompletableFuture<Void> future = producer.publish("topic-x", "   ");
+
+        assertTrue(future.isCompletedExceptionally());
+    }
+
+    @Test
+    @DisplayName("Mixed ack and failure produce independent futures and counters")
     void mixedOutcomesProduceIndependentCounters() {
         SendResult<String, DataRecord> result = stubSendResult();
         DataRecord ok = record("ok");
         DataRecord bad = record("bad");
-        CompletableFuture<SendResult<String, DataRecord>> okFuture =
-                CompletableFuture.completedFuture(result);
-        CompletableFuture<SendResult<String, DataRecord>> badFuture =
-                CompletableFuture.failedFuture(new RuntimeException("nope"));
+        when(kafkaTemplate.send(eq("topic-x"), eq("ok"), eq(ok)))
+                .thenReturn(CompletableFuture.completedFuture(result));
+        when(kafkaTemplate.send(eq("topic-x"), eq("bad"), eq(bad)))
+                .thenReturn(CompletableFuture.failedFuture(new RuntimeException("nope")));
 
-        when(kafkaTemplate.send(eq("topic-x"), eq("ok"), eq(ok))).thenReturn(okFuture);
-        when(kafkaTemplate.send(eq("topic-x"), eq("bad"), eq(bad))).thenReturn(badFuture);
+        CompletableFuture<Void> okFuture = producer.publish("topic-x", ok);
+        CompletableFuture<Void> badFuture = producer.publish("topic-x", bad);
 
-        producer.publish("topic-x", ok);
-        producer.publish("topic-x", bad);
-
+        assertFalse(okFuture.isCompletedExceptionally());
+        assertTrue(badFuture.isCompletedExceptionally());
         assertEquals(1.0, countFor("kafka.records.published"), 0.0001);
         assertEquals(1.0, countFor("kafka.records.failed"), 0.0001);
     }
 
     @Test
     @DisplayName("Producer works without a MeterRegistry wired (no NPE)")
-    void noMeterRegistryIsTolerated() {
+    void noMeterRegistryIsTolerated() throws Exception {
         KafkaDataProducer producerNoMetrics = new KafkaDataProducer(kafkaTemplate);
-        // No meterRegistry passed — producer must function without metrics.
         SendResult<String, DataRecord> result = stubSendResult();
-        CompletableFuture<SendResult<String, DataRecord>> completedFuture =
-                CompletableFuture.completedFuture(result);
-        DataRecord r = record("nom");
         when(kafkaTemplate.send(any(String.class), any(String.class), any(DataRecord.class)))
-                .thenReturn(completedFuture);
+                .thenReturn(CompletableFuture.completedFuture(result));
 
-        assertDoesNotThrow(() -> producerNoMetrics.publish("topic-x", r),
-                "Producer must function even when MeterRegistry is not present");
-        assertDoesNotThrow(() -> producerNoMetrics.publish("topic-x", r),
-                "Producer must continue to function even when MeterRegistry is not present");
+        CompletableFuture<Void> first = producerNoMetrics.publish("topic-x", record("nom"));
+        CompletableFuture<Void> second = producerNoMetrics.publish("topic-x", record("nom2"));
+
+        assertFalse(first.isCompletedExceptionally());
+        assertFalse(second.isCompletedExceptionally());
     }
 
     @Test
     @DisplayName("Counter tags include topic and reason for filtering by metric labels")
     void counterTagsIncludeTopicAndReason() {
         SendResult<String, DataRecord> result = stubSendResult();
-        CompletableFuture<SendResult<String, DataRecord>> completedFuture =
-                CompletableFuture.completedFuture(result);
-        DataRecord r = record("tagged");
         when(kafkaTemplate.send(any(String.class), any(String.class), any(DataRecord.class)))
-                .thenReturn(completedFuture);
+                .thenReturn(CompletableFuture.completedFuture(result));
 
-        producer.publish("topic-orders", r);
+        producer.publish("topic-orders", record("tagged"));
 
-        Counter counter = meterRegistry.find("kafka.records.published").tag("topic", "topic-orders").counter();
+        Counter counter = meterRegistry.find("kafka.records.published")
+                .tag("topic", "topic-orders").counter();
         assertNotNull(counter, "Counter must be registered with topic tag");
         assertEquals(1.0, counter.count(), 0.0001);
-        Counter tagged = meterRegistry.find("kafka.records.published").tag("reason", "success").counter();
-        assertTrue(tagged != null, "Counter must be registered with reason tag");
+        Counter tagged = meterRegistry.find("kafka.records.published")
+                .tag("reason", "success").counter();
+        assertNotNull(tagged, "Counter must be registered with reason tag");
     }
 }

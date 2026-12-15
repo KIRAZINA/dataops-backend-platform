@@ -84,10 +84,13 @@ class SecurityConfigAuthIntegrationTest {
     }
 
     @Test
-    @DisplayName("API key via ?apiKey= query param also grants access")
-    void validApiKeyQueryParamAllowsAccess() throws Exception {
+    @DisplayName("API key via ?apiKey= query param is rejected with 401")
+    void apiKeyQueryParamIsRejected() throws Exception {
         mockMvc.perform(get("/api/v1/ping?apiKey=test-api-key"))
-                .andExpect(status().isOk());
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith("application/json"))
+                .andExpect(jsonPath("$.error").value("Unauthorized"))
+                .andExpect(jsonPath("$.message").value("Invalid API key"));
     }
 
     @Test

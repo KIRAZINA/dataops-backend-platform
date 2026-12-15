@@ -3,16 +3,15 @@ package com.dataops.platform.monolith;
 import com.dataops.platform.inmemory.service.IngestionService;
 import com.dataops.platform.persistence.repository.jpa.JpaRecordRepository;
 import com.dataops.platform.streaming.outbox.OutboxEvent;
+import com.dataops.platform.streaming.outbox.OutboxRelayService;
 import com.dataops.platform.streaming.outbox.OutboxRepository;
 import com.dataops.platform.streaming.outbox.OutboxStatus;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
-import org.springframework.data.domain.PageRequest;
 
 import java.util.List;
 import java.util.Map;
@@ -22,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -36,8 +34,8 @@ import static org.mockito.Mockito.when;
  * unchanged afterwards. This is the core guarantee of the transactional
  * outbox pattern.
  *
- * <p>The scheduled relay is neutralised by stubbing the batch poll to an
- * empty list (the mock replaces the real repository for the relay too).
+ * <p>The scheduled relay is replaced with a mock so it never runs against the
+ * mocked repository (or starts a Kafka producer) while the test is asserting.
  */
 @SpringBootTest(
         classes = DataOpsMonolithApplication.class,
@@ -61,17 +59,14 @@ class OutboxIngestionAtomicityTest {
     @MockBean
     private OutboxRepository outboxRepository;
 
+    @MockBean
+    private OutboxRelayService outboxRelayService;
+
     @Autowired
     private IngestionService ingestionService;
 
     @Autowired
     private JpaRecordRepository recordRepository;
-
-    @BeforeEach
-    void stubRelayPoll() {
-        when(outboxRepository.findBatchForUpdate(eq(OutboxStatus.PENDING), any(PageRequest.class)))
-                .thenReturn(List.of());
-    }
 
     @Test
     @DisplayName("Outbox save failure rolls back the PersistedRecord insert")

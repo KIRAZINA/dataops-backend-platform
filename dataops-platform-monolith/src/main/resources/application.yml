@@ -21,15 +21,24 @@ spring:
     username: ${SPRING_DATASOURCE_USERNAME:postgres}
     password: ${SPRING_DATASOURCE_PASSWORD:postgres}
 
+  # Flyway owns the schema. Hibernate only verifies that the entities line up
+  # with the migrated tables; it must never mutate the schema itself.
+  flyway:
+    enabled: true
+    validate-on-migrate: true
+
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     properties:
       hibernate:
         dialect: ${SPRING_JPA_DIALECT:org.hibernate.dialect.PostgreSQLDialect}
         format_sql: true
-        hbm2ddl:
-          validate: false
+        jdbc:
+          batch_size: 50
+          batch_versioned_data: true
+        order_inserts: true
+        order_updates: true
     show-sql: false
     open-in-view: false
 

@@ -3,13 +3,23 @@ package com.dataops.platform.streaming.producer;
 
 import com.dataops.platform.common.model.DataRecord;
 
+import java.util.concurrent.CompletableFuture;
+
 public interface KafkaProducer {
-    void publish(String topic, DataRecord record);
+
+    /**
+     * Publish a record to {@code topic}.
+     *
+     * @return a future that completes normally once the broker acknowledges the
+     *         send, or completes exceptionally if the send fails. Callers that
+     *         need delivery guarantees must await it.
+     */
+    CompletableFuture<Void> publish(String topic, DataRecord record);
 
     /**
      * Publish a pre-serialized JSON payload (the outbox relay path).
      * The payload is the JSON form of a {@link DataRecord}; implementations
      * deserialize it back and delegate to {@link #publish(String, DataRecord)}.
      */
-    void publish(String topic, String rawJsonPayload);
+    CompletableFuture<Void> publish(String topic, String rawJsonPayload);
 }

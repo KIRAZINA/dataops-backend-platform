@@ -57,9 +57,12 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- Used only by AnalyticsCacheInvalidationTest (CaffeineCacheManager);
+             main code has no dependency on spring-context-support. -->
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-context-support</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 
