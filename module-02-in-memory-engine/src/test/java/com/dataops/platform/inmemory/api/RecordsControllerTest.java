@@ -339,4 +339,34 @@ class RecordsControllerTest {
         assertEquals(5, r3.getBody().getContent().size());
         assertEquals(25L, r1.getBody().getTotalElements());
     }
+
+    // ---------- lineage metadata mapping ----------
+
+    @Test
+    @DisplayName("getRecordById maps correlation, batch, content hash, and idempotency metadata")
+    void getByIdMapsLineageMetadata() {
+        PersistedRecord persisted = PersistedRecord.builder()
+                .id(42L)
+                .source("src")
+                .type("JSON")
+                .payload(Map.of("k", "v"))
+                .ingestedAt(Instant.now().atZone(ZoneOffset.UTC).toLocalDateTime())
+                .correlationId("trace-42")
+                .batchId("batch-42")
+                .contentHash("c".repeat(64))
+                .idempotencyKey("idem-42")
+                .build();
+        when(persistenceService.findById(42L)).thenReturn(Optional.of(persisted));
+
+        ResponseEntity<?> response = controller.getRecordById("42");
+
+        assertEquals(200, response.getStatusCode().value());
+        com.dataops.platform.common.model.DataRecord body =
+                (com.dataops.platform.common.model.DataRecord) response.getBody();
+        assertNotNull(body);
+        assertEquals("trace-42", body.getCorrelationId());
+        assertEquals("batch-42", body.getBatchId());
+        assertEquals("c".repeat(64), body.getContentHash());
+        assertEquals("idem-42", body.getIdempotencyKey());
+    }
 }

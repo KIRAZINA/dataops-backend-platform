@@ -22,4 +22,14 @@ public interface KafkaProducer {
      * deserialize it back and delegate to {@link #publish(String, DataRecord)}.
      */
     CompletableFuture<Void> publish(String topic, String rawJsonPayload);
+
+    /**
+     * Publish a pre-serialized JSON payload while carrying the originating
+     * request's correlation id. Implementations that can attach Kafka headers
+     * should add {@code X-Request-ID}; the default keeps older producers
+     * source-compatible by dropping the correlation id.
+     */
+    default CompletableFuture<Void> publish(String topic, String rawJsonPayload, String correlationId) {
+        return publish(topic, rawJsonPayload);
+    }
 }

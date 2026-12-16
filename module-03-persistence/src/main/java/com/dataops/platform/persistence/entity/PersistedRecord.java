@@ -9,6 +9,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -24,7 +25,14 @@ import java.util.Map;
         indexes = {
                 @Index(name = "idx_source", columnList = "source"),
                 @Index(name = "idx_type", columnList = "type"),
-                @Index(name = "idx_ingested_at", columnList = "ingested_at")
+                @Index(name = "idx_ingested_at", columnList = "ingested_at"),
+                @Index(name = "idx_record_correlation_id", columnList = "correlation_id"),
+                @Index(name = "idx_record_batch_id", columnList = "batch_id"),
+                @Index(name = "idx_record_content_hash", columnList = "content_hash")
+        },
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uq_record_source_idempotency",
+                        columnNames = {"source", "idempotency_key"})
         })
 @Getter
 @Setter
@@ -63,4 +71,28 @@ public class PersistedRecord {
     @Column(name = "created_at", updatable = false)
     @CreationTimestamp
     private LocalDateTime createdAt;
+
+    /**
+     * Correlation id propagated from the {@code X-Request-ID} header.
+     */
+    @Column(name = "correlation_id", length = 64)
+    private String correlationId;
+
+    /**
+     * Shared identifier for every record produced by one batch upload.
+     */
+    @Column(name = "batch_id", length = 64)
+    private String batchId;
+
+    /**
+     * Client-supplied idempotency key, unique per {@code source}.
+     */
+    @Column(name = "idempotency_key", length = 128)
+    private String idempotencyKey;
+
+    /**
+     * Deterministic SHA-256 payload hash (64 hex chars).
+     */
+    @Column(name = "content_hash", length = 64)
+    private String contentHash;
 }

@@ -69,6 +69,40 @@ class DataRecordJsonTest {
     }
 
     @Test
+    @DisplayName("Lineage/idempotency metadata uses snake_case JSON names and round-trips")
+    void serialisesLineageMetadata() throws Exception {
+        DataRecord original = DataRecord.builder()
+                .key("lineage-1")
+                .source("api")
+                .type("JSON")
+                .payload(Map.of("a", 1))
+                .timestamp(Instant.parse("2026-06-01T00:00:00Z"))
+                .correlationId("trace-1")
+                .batchId("batch-1")
+                .contentHash("a".repeat(64))
+                .idempotencyKey("idem-1")
+                .build();
+
+        String json = mapper.writeValueAsString(original);
+        JsonNode node = mapper.readTree(json);
+
+        assertEquals("trace-1", node.get("correlation_id").asText());
+        assertEquals("batch-1", node.get("batch_id").asText());
+        assertEquals("a".repeat(64), node.get("content_hash").asText());
+        assertEquals("idem-1", node.get("idempotency_key").asText());
+        assertFalse(node.has("correlationId"), "camelCase field names must not leak");
+        assertFalse(node.has("batchId"));
+        assertFalse(node.has("contentHash"));
+        assertFalse(node.has("idempotencyKey"));
+
+        DataRecord copy = mapper.readValue(json, DataRecord.class);
+        assertEquals("trace-1", copy.getCorrelationId());
+        assertEquals("batch-1", copy.getBatchId());
+        assertEquals("a".repeat(64), copy.getContentHash());
+        assertEquals("idem-1", copy.getIdempotencyKey());
+    }
+
+    @Test
     @DisplayName("Round-trips without conflicting property definitions")
     void roundTripsCleanly() throws Exception {
         DataRecord original = DataRecord.builder()

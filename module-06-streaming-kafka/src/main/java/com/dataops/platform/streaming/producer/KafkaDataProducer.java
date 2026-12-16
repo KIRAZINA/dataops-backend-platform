@@ -5,12 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -37,6 +39,9 @@ import java.util.concurrent.CompletableFuture;
 @ConditionalOnProperty(name = "app.kafka.enabled", havingValue = "true", matchIfMissing = false)
 @Slf4j
 public class KafkaDataProducer implements KafkaProducer {
+
+    /** Kafka record header carrying the originating HTTP correlation id. */
+    public static final String CORRELATION_ID_HEADER = "X-Request-ID";
 
     private KafkaTemplate<String, DataRecord> kafkaTemplate;
 
@@ -74,9 +79,17 @@ public class KafkaDataProducer implements KafkaProducer {
 
     @Override
     public CompletableFuture<Void> publish(String topic, DataRecord record) {
+        return publishRecord(topic, record, null);
+    }
+
+    /**
+     * Publish a record with its originating correlation id attached as the
+     * {@code X-Request-ID} Kafka header.
+     */
+    private CompletableFuture<Void> publishRecord(String topic, DataRecord record, String correlationId) {
         CompletableFuture<SendResult<String, DataRecord>> sendFuture;
         try {
-            sendFuture = kafkaTemplate.send(topic, record.getKey(), record);
+            sendFuture = send(topic, record, correlationId);
         } catch (Exception e) {
             // Synchronous failure from KafkaTemplate.send() (e.g. serializer bug,
             // metadata lookup failure before the send is handed off). Surface it
@@ -99,16 +112,28 @@ public class KafkaDataProducer implements KafkaProducer {
         return sendFuture
                 .whenComplete((result, ex) -> {
                     if (ex == null) {
-                        log.info("Published to Kafka -> topic={}, key={}, offset={}",
-                                topic, record.getKey(), result.getRecordMetadata().offset());
+                        log.info("Published to Kafka -> topic={}, key={}, offset={}, correlationId={}",
+                                topic, record.getKey(), result.getRecordMetadata().offset(), correlationId);
                         recordOutcome("kafka.records.published", topic, "success");
                     } else {
-                        log.error("Failed to publish to Kafka: topic={}, key={}, error={}",
-                                topic, record.getKey(), ex.getMessage(), ex);
+                        log.error("Failed to publish to Kafka: topic={}, key={}, correlationId={}, error={}",
+                                topic, record.getKey(), correlationId, ex.getMessage(), ex);
                         recordOutcome("kafka.records.failed", topic, "async_error");
                     }
                 })
                 .thenApply(result -> (Void) null);
+    }
+
+    private CompletableFuture<SendResult<String, DataRecord>> send(String topic, DataRecord record,
+                                                                   String correlationId) {
+        if (correlationId == null || correlationId.isBlank()) {
+            return kafkaTemplate.send(topic, record.getKey(), record);
+        }
+        ProducerRecord<String, DataRecord> producerRecord =
+                new ProducerRecord<>(topic, null, record.getKey(), record);
+        producerRecord.headers().add(CORRELATION_ID_HEADER,
+                correlationId.getBytes(StandardCharsets.UTF_8));
+        return kafkaTemplate.send(producerRecord);
     }
 
     /**
@@ -121,6 +146,11 @@ public class KafkaDataProducer implements KafkaProducer {
      */
     @Override
     public CompletableFuture<Void> publish(String topic, String rawJsonPayload) {
+        return publish(topic, rawJsonPayload, null);
+    }
+
+    @Override
+    public CompletableFuture<Void> publish(String topic, String rawJsonPayload, String correlationId) {
         if (rawJsonPayload == null || rawJsonPayload.isBlank()) {
             return CompletableFuture.failedFuture(
                     new IllegalArgumentException("Outbox payload must not be blank"));
@@ -136,7 +166,7 @@ public class KafkaDataProducer implements KafkaProducer {
             return CompletableFuture.failedFuture(
                     new IllegalArgumentException("Outbox payload is not valid DataRecord JSON", e));
         }
-        return publish(topic, record);
+        return publishRecord(topic, record, correlationId);
     }
 
     private void recordOutcome(String metric, String topic, String reason) {

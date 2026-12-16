@@ -10,6 +10,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface JpaRecordRepository
@@ -63,4 +64,14 @@ public interface JpaRecordRepository
             + "WHERE (:source IS NULL OR r.source = :source) "
             + "ORDER BY r.ingestedAt DESC, r.id DESC")
     List<PersistedRecord> findRecentRecords(@Param("source") String source, Pageable pageable);
+
+    /**
+     * Looks up the record previously stored for a client-supplied idempotency
+     * key. Idempotency keys are scoped to their source, matching the
+     * {@code uq_record_source_idempotency} unique constraint.
+     *
+     * <p>Returns empty when either argument is null/blank so callers can use it
+     * unconditionally for non-idempotent requests.
+     */
+    Optional<PersistedRecord> findBySourceAndIdempotencyKey(String source, String idempotencyKey);
 }

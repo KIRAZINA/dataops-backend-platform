@@ -56,7 +56,9 @@ class IngestControllerCsvTest {
         when(persistenceService.saveBatchViaJpa(
                 eq("api"),
                 eq("CSV"),
-                anyList()))
+                anyList(),
+                any(),
+                any()))
                 .thenReturn(List.of());
         controller.ingestCsv(csv);
         org.mockito.ArgumentCaptor<List<Map<String, Object>>> captor =
@@ -64,7 +66,9 @@ class IngestControllerCsvTest {
         org.mockito.Mockito.verify(persistenceService).saveBatchViaJpa(
                 eq("api"),
                 eq("CSV"),
-                captor.capture());
+                captor.capture(),
+                any(),
+                any());
         List<Map<String, Object>> sent = captor.getValue();
         assertEquals(1, sent.size());
         Map<String, Object> row = sent.get(0);
@@ -77,7 +81,7 @@ class IngestControllerCsvTest {
     @DisplayName("Empty CSV field becomes null (parsing-semantics rule, not normalization)")
     void emptyFieldBecomesNull() {
         String csv = "id,name\n,alpha\n2,";
-        when(persistenceService.saveBatchViaJpa(any(), any(), anyList()))
+        when(persistenceService.saveBatchViaJpa(any(), any(), anyList(), any(), any()))
                 .thenReturn(List.of());
         controller.ingestCsv(csv);
         org.mockito.ArgumentCaptor<List<Map<String, Object>>> captor =
@@ -85,7 +89,9 @@ class IngestControllerCsvTest {
         org.mockito.Mockito.verify(persistenceService).saveBatchViaJpa(
                 any(),
                 any(),
-                captor.capture());
+                captor.capture(),
+                any(),
+                any());
         List<Map<String, Object>> sent = captor.getValue();
         assertEquals(2, sent.size());
         assertNull(sent.get(0).get("id"), "Empty first-column value must be null (not \"\")");

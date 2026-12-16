@@ -3,6 +3,7 @@ package com.dataops.platform.inmemory.api;
 import com.dataops.platform.common.exception.RecordValidationException;
 import com.dataops.platform.common.exception.ValidationIssue;
 import com.dataops.platform.common.model.DataRecord;
+import com.dataops.platform.inmemory.service.IngestionResult;
 import com.dataops.platform.inmemory.service.IngestionService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,6 +11,7 @@ import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import io.swagger.v3.oas.annotations.OpenAPIDefinition;
 import io.swagger.v3.oas.annotations.info.Info;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.csv.CSVFormat;
@@ -20,6 +22,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -30,6 +33,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @Slf4j
 @Validated
@@ -43,38 +47,100 @@ public class IngestController {
     private final ObjectMapper objectMapper;
     private final XmlMapper xmlMapper;
 
+    private static final String SOURCE_HEADER = "X-Source";
+    private static final String IDEMPOTENCY_HEADER = "Idempotency-Key";
+    private static final String REPLAY_HEADER = "X-Idempotent-Replay";
+    private static final String DEFAULT_SOURCE = "api";
+    private static final int MAX_SOURCE_LENGTH = 255;
+    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+
     @PostMapping(value = "/json", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<?> ingestJson(@Valid @RequestBody Map<String, Object> payload) {
-        log.info("Received JSON ingestion request");
-        DataRecord saved = ingestionService.ingest("api", "JSON", payload);
-        log.info("Successfully saved JSON record with ID: {}", saved.id());
-        return ResponseEntity.status(HttpStatus.CREATED).body(saved);
+    public ResponseEntity<?> ingestJson(
+            @Valid @RequestBody Map<String, Object> payload,
+            @RequestHeader(value = SOURCE_HEADER, required = false, defaultValue = DEFAULT_SOURCE)
+            @Size(max = MAX_SOURCE_LENGTH) String source,
+            @RequestHeader(value = IDEMPOTENCY_HEADER, required = false)
+            @Size(max = MAX_IDEMPOTENCY_KEY_LENGTH) String idempotencyKey) {
+
+        String effectiveSource = normalizeSource(source, DEFAULT_SOURCE);
+        log.info("Received JSON ingestion request from source={} idempotent={}",
+                effectiveSource, idempotencyKey != null && !idempotencyKey.isBlank());
+
+        IngestionResult result = ingestionService.ingest(effectiveSource, "JSON", payload,
+                normalizeIdempotencyKey(idempotencyKey), null);
+        log.info("JSON ingestion completed with ID: {} (deduplicated={})",
+                result.record().id(), result.deduplicated());
+        return singleRecordResponse(result);
+    }
+
+    /**
+     * Backwards-compatible no-header entry point for direct (non-MVC) callers.
+     */
+    public ResponseEntity<?> ingestJson(Map<String, Object> payload) {
+        return ingestJson(payload, DEFAULT_SOURCE, null);
     }
 
     @PostMapping(value = "/csv", consumes = "text/csv")
-    public ResponseEntity<?> ingestCsv(@RequestBody String csv) {
-        log.info("Received CSV ingestion request");
+    public ResponseEntity<?> ingestCsv(
+            @RequestBody String csv,
+            @RequestHeader(value = SOURCE_HEADER, required = false, defaultValue = DEFAULT_SOURCE)
+            @Size(max = MAX_SOURCE_LENGTH) String source) {
+
+        String effectiveSource = normalizeSource(source, DEFAULT_SOURCE);
+        log.info("Received CSV ingestion request from source={}", effectiveSource);
+
         List<Map<String, Object>> payloads = parseCsvContentMultipleRows(csv);
-        List<DataRecord> saved = ingestionService.ingestBatch("api", "CSV", payloads);
-        log.info("Successfully saved {} CSV records", saved.size());
+        String batchId = UUID.randomUUID().toString();
+        List<DataRecord> saved = ingestionService.ingestBatch(effectiveSource, "CSV", payloads, batchId);
+        log.info("Successfully saved {} CSV records with batchId={}", saved.size(), batchId);
         return ResponseEntity.status(HttpStatus.CREATED).body(saved);
     }
 
+    public ResponseEntity<?> ingestCsv(String csv) {
+        return ingestCsv(csv, DEFAULT_SOURCE);
+    }
+
     @PostMapping(value = "/xml", consumes = MediaType.APPLICATION_XML_VALUE)
-    public ResponseEntity<?> ingestXml(@RequestBody String xml) {
-        log.info("Received XML ingestion request");
+    public ResponseEntity<?> ingestXml(
+            @RequestBody String xml,
+            @RequestHeader(value = SOURCE_HEADER, required = false, defaultValue = DEFAULT_SOURCE)
+            @Size(max = MAX_SOURCE_LENGTH) String source,
+            @RequestHeader(value = IDEMPOTENCY_HEADER, required = false)
+            @Size(max = MAX_IDEMPOTENCY_KEY_LENGTH) String idempotencyKey) {
+
+        String effectiveSource = normalizeSource(source, DEFAULT_SOURCE);
+        log.info("Received XML ingestion request from source={} idempotent={}",
+                effectiveSource, idempotencyKey != null && !idempotencyKey.isBlank());
+
         Map<String, Object> map = parseXmlContent(xml);
-        DataRecord saved = ingestionService.ingest("api", "XML", map);
-        log.info("Successfully saved XML record with ID: {}", saved.id());
-        return ResponseEntity.status(HttpStatus.CREATED).body(saved);
+        IngestionResult result = ingestionService.ingest(effectiveSource, "XML", map,
+                normalizeIdempotencyKey(idempotencyKey), null);
+        log.info("XML ingestion completed with ID: {} (deduplicated={})",
+                result.record().id(), result.deduplicated());
+        return singleRecordResponse(result);
+    }
+
+    public ResponseEntity<?> ingestXml(String xml) {
+        return ingestXml(xml, DEFAULT_SOURCE, null);
     }
 
     @PostMapping(value = "/file", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> ingestFile(
             @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "type", defaultValue = "JSON") String type) {
+            @RequestParam(value = "type", defaultValue = "JSON") String type,
+            @RequestHeader(value = SOURCE_HEADER, required = false)
+            @Size(max = MAX_SOURCE_LENGTH) String source,
+            @RequestHeader(value = IDEMPOTENCY_HEADER, required = false)
+            @Size(max = MAX_IDEMPOTENCY_KEY_LENGTH) String idempotencyKey) {
 
-        log.info("Received file upload request for type: {}", type);
+        // File uploads keep their historical default source ("file-upload") but
+        // honour an explicit X-Source header.
+        String effectiveSource = normalizeSource(source, "file-upload");
+        String batchId = UUID.randomUUID().toString();
+        String idempotency = normalizeIdempotencyKey(idempotencyKey);
+
+        log.info("Received file upload request for type={} source={} batchId={}",
+                type, effectiveSource, batchId);
         if (file.isEmpty()) {
             log.warn("Received empty file upload request");
             throw new IllegalArgumentException("File is empty");
@@ -91,19 +157,22 @@ public class IngestController {
         return switch (normalizedType) {
             case "JSON" -> {
                 Map<String, Object> payload = parseJsonContent(content);
-                DataRecord saved = ingestionService.ingest("file-upload", normalizedType, payload);
-                log.info("Successfully saved JSON file upload with ID: {}", saved.id());
-                yield ResponseEntity.ok("Ingested successfully. ID = " + saved.id());
+                IngestionResult result = ingestionService.ingest(effectiveSource, normalizedType,
+                        payload, idempotency, batchId);
+                log.info("Successfully saved JSON file upload with ID: {}", result.record().id());
+                yield fileSingleResponse(result, "Ingested successfully. ID = " + result.record().id());
             }
             case "XML" -> {
                 Map<String, Object> payload = parseXmlContent(content);
-                DataRecord saved = ingestionService.ingest("file-upload", normalizedType, payload);
-                log.info("Successfully saved XML file upload with ID: {}", saved.id());
-                yield ResponseEntity.ok("Ingested successfully. ID = " + saved.id());
+                IngestionResult result = ingestionService.ingest(effectiveSource, normalizedType,
+                        payload, idempotency, batchId);
+                log.info("Successfully saved XML file upload with ID: {}", result.record().id());
+                yield fileSingleResponse(result, "Ingested successfully. ID = " + result.record().id());
             }
             case "CSV" -> {
                 List<Map<String, Object>> payloads = parseCsvContentMultipleRows(content);
-                List<DataRecord> saved = ingestionService.ingestBatch("file-upload", normalizedType, payloads);
+                List<DataRecord> saved = ingestionService.ingestBatch(effectiveSource,
+                        normalizedType, payloads, batchId);
                 log.info("Successfully saved CSV file upload with {} records", saved.size());
                 yield ResponseEntity.ok("Ingested " + saved.size() + " records successfully.");
             }
@@ -112,6 +181,50 @@ public class IngestController {
                 throw new IllegalArgumentException("Unsupported type: " + type);
             }
         };
+    }
+
+    public ResponseEntity<?> ingestFile(MultipartFile file, String type) {
+        return ingestFile(file, type, null, null);
+    }
+
+    private ResponseEntity<?> singleRecordResponse(IngestionResult result) {
+        if (result.deduplicated()) {
+            return ResponseEntity.ok()
+                    .header(REPLAY_HEADER, "true")
+                    .body(result.record());
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(result.record());
+    }
+
+    private ResponseEntity<?> fileSingleResponse(IngestionResult result, String message) {
+        if (result.deduplicated()) {
+            return ResponseEntity.ok().header(REPLAY_HEADER, "true").body(message);
+        }
+        return ResponseEntity.ok(message);
+    }
+
+    private static String normalizeSource(String source, String fallback) {
+        if (source == null || source.isBlank()) {
+            return fallback;
+        }
+        String trimmed = source.trim();
+        if (trimmed.length() > MAX_SOURCE_LENGTH) {
+            throw new IllegalArgumentException(
+                    "X-Source must be at most " + MAX_SOURCE_LENGTH + " characters");
+        }
+        return trimmed;
+    }
+
+    private static String normalizeIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return null;
+        }
+        String trimmed = idempotencyKey.trim();
+        if (trimmed.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new IllegalArgumentException(
+                    "Idempotency-Key must be at most " + MAX_IDEMPOTENCY_KEY_LENGTH + " characters");
+        }
+        return trimmed;
     }
 
     private Map<String, Object> parseJsonContent(String json) {

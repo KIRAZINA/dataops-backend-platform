@@ -12,13 +12,26 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.header.Header;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -208,5 +221,41 @@ class KafkaDataProducerTest {
         Counter tagged = meterRegistry.find("kafka.records.published")
                 .tag("reason", "success").counter();
         assertNotNull(tagged, "Counter must be registered with reason tag");
+    }
+
+    @Test
+    @DisplayName("Correlation id is attached as the X-Request-ID Kafka header")
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void correlationIdIsAttachedAsHeader() throws Exception {
+        SendResult<String, DataRecord> result = stubSendResult();
+        when(kafkaTemplate.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(result));
+        String json = "{\"id\":\"raw\",\"source\":\"api\",\"type\":\"JSON\",\"data\":{\"v\":1}}";
+
+        CompletableFuture<Void> future = producer.publish("topic-x", json, "trace-7");
+
+        assertFalse(future.isCompletedExceptionally());
+
+        ArgumentCaptor<ProducerRecord> captor = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(kafkaTemplate).send(captor.capture());
+        ProducerRecord<String, DataRecord> sent = captor.getValue();
+        assertEquals("topic-x", sent.topic());
+        assertEquals("raw", sent.key());
+
+        Header header = sent.headers().lastHeader(KafkaDataProducer.CORRELATION_ID_HEADER);
+        assertNotNull(header, "X-Request-ID header must be present when a correlation id is supplied");
+        assertArrayEquals("trace-7".getBytes(StandardCharsets.UTF_8), header.value());
+    }
+
+    @Test
+    @DisplayName("No correlation id keeps the plain topic/key/value send path (no headers)")
+    void noCorrelationIdUsesPlainSend() {
+        SendResult<String, DataRecord> result = stubSendResult();
+        when(kafkaTemplate.send(eq("topic-x"), eq("plain"), any(DataRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(result));
+
+        producer.publish("topic-x", record("plain"));
+
+        verify(kafkaTemplate).send(eq("topic-x"), eq("plain"), any(DataRecord.class));
     }
 }

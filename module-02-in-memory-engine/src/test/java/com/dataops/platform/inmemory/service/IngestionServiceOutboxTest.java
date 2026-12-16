@@ -72,7 +72,7 @@ class IngestionServiceOutboxTest {
         enableOutbox();
 
         Map<String, Object> payload = Map.of("value", 42);
-        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap()))
+        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap(), any(), any(), any(), any()))
                 .thenReturn(stubPersisted(payload));
 
         DataRecord record = ingestionService.ingest("api", "JSON", payload);
@@ -93,7 +93,7 @@ class IngestionServiceOutboxTest {
     @DisplayName("Without OutboxRepository (NoOp bypass): no outbox row is written")
     void noOutboxRowWhenRepositoryAbsent() {
         Map<String, Object> payload = Map.of("value", 42);
-        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap()))
+        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap(), any(), any(), any(), any()))
                 .thenReturn(stubPersisted(payload));
 
         DataRecord record = ingestionService.ingest("api", "JSON", payload);
@@ -110,7 +110,7 @@ class IngestionServiceOutboxTest {
         reflectionSetField(ingestionService, "kafkaEnabled", false);
 
         Map<String, Object> payload = Map.of("value", 42);
-        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap()))
+        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap(), any(), any(), any(), any()))
                 .thenReturn(stubPersisted(payload));
 
         DataRecord record = ingestionService.ingest("api", "JSON", payload);
@@ -126,7 +126,7 @@ class IngestionServiceOutboxTest {
 
         Map<String, Object> p1 = Map.of("id", 1);
         Map<String, Object> p2 = Map.of("id", 2);
-        when(persistenceService.saveBatchViaJpa(eq("api"), eq("CSV"), anyList()))
+        when(persistenceService.saveBatchViaJpa(eq("api"), eq("CSV"), anyList(), any(), any()))
                 .thenReturn(List.of(
                         PersistedRecord.builder().id(10L).source("api").type("CSV").payload(p1).build(),
                         PersistedRecord.builder().id(11L).source("api").type("CSV").payload(p2).build()));
@@ -141,7 +141,7 @@ class IngestionServiceOutboxTest {
     @DisplayName("Without OutboxRepository: batch still saves to in-memory store")
     void batchIngestNoOutboxStillSavesToMemory() {
         Map<String, Object> p1 = Map.of("id", 1);
-        when(persistenceService.saveBatchViaJpa(eq("api"), eq("CSV"), anyList()))
+        when(persistenceService.saveBatchViaJpa(eq("api"), eq("CSV"), anyList(), any(), any()))
                 .thenReturn(List.of(
                         PersistedRecord.builder().id(10L).source("api").type("CSV").payload(p1).build()));
 

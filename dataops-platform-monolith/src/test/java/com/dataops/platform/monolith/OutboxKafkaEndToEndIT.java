@@ -1,6 +1,7 @@
 package com.dataops.platform.monolith;
 
 import com.dataops.platform.monolith.DataOpsMonolithApplication;
+import com.dataops.platform.streaming.outbox.OutboxEvent;
 import com.dataops.platform.streaming.outbox.OutboxRepository;
 import com.dataops.platform.streaming.outbox.OutboxStatus;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -9,6 +10,7 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -80,7 +83,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 class OutboxKafkaEndToEndIT {
 
     private static final String API_KEY_HEADER = "X-API-Key";
+    private static final String REQUEST_ID_HEADER = "X-Request-ID";
     private static final String TOPIC = "dataops-raw-ingest";
+    private static final String CORRELATION_ID = "e2e-trace-1";
     private static final long AWAIT_TIMEOUT_MS = 30_000;
 
     @Container
@@ -112,22 +117,25 @@ class OutboxKafkaEndToEndIT {
         HttpHeaders h = new HttpHeaders();
         h.setContentType(MediaType.APPLICATION_JSON);
         h.set(API_KEY_HEADER, "test-key");
+        h.set(REQUEST_ID_HEADER, CORRELATION_ID);
         return h;
     }
 
-    private static void awaitPublished(OutboxRepository repo, String aggregateId) {
+    private static OutboxEvent awaitPublished(OutboxRepository repo, String aggregateId) {
         long deadline = System.currentTimeMillis() + AWAIT_TIMEOUT_MS;
         while (System.currentTimeMillis() < deadline) {
             var page = repo.findByStatusOrderByCreatedAtAsc(OutboxStatus.PUBLISHED,
                     PageRequest.of(0, 10));
-            if (page.getContent().stream()
-                    .anyMatch(event -> aggregateId.equals(event.getAggregateId()))) {
-                return;
+            for (OutboxEvent event : page.getContent()) {
+                if (aggregateId.equals(event.getAggregateId())) {
+                    return event;
+                }
             }
             sleepQuietly(300);
         }
         fail("Outbox event aggregateId=" + aggregateId + " did not reach PUBLISHED within "
                 + AWAIT_TIMEOUT_MS + "ms");
+        return null;
     }
 
     private static void sleepQuietly(long millis) {
@@ -152,9 +160,15 @@ class OutboxKafkaEndToEndIT {
         assertNotNull(ingestResponse.getBody());
         String recordId = String.valueOf(ingestResponse.getBody().get("id"));
         assertNotNull(recordId, "Ingest response must include the record id");
+        assertEquals(CORRELATION_ID, ingestResponse.getHeaders().getFirst(REQUEST_ID_HEADER),
+                "the filter must echo X-Request-ID");
+        assertEquals(CORRELATION_ID, ingestResponse.getBody().get("correlation_id"),
+                "the persisted record must carry the request correlation id");
 
         // 2) Wait for the relay to publish and mark the outbox row PUBLISHED.
-        awaitPublished(outboxRepository, recordId);
+        OutboxEvent published = awaitPublished(outboxRepository, recordId);
+        assertEquals(CORRELATION_ID, published.getCorrelationId(),
+                "the outbox row must carry the correlation id for header propagation");
 
         // 3) Consume from the topic and assert the published record matches.
         Properties props = new Properties();
@@ -185,6 +199,11 @@ class OutboxKafkaEndToEndIT {
                         assertNotNull(data);
                         assertEquals(42, data.get("value").asInt());
                         assertEquals("e2e", data.get("label").asText());
+
+                        Header header = record.headers().lastHeader(REQUEST_ID_HEADER);
+                        assertNotNull(header, "Kafka record must carry the X-Request-ID header");
+                        assertArrayEquals(CORRELATION_ID.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                                header.value());
                         found = true;
                         break;
                     }

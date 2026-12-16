@@ -2,6 +2,7 @@ package com.dataops.platform.persistence.service;
 
 import com.dataops.platform.persistence.entity.PersistedRecord;
 import com.dataops.platform.persistence.repository.jpa.JpaRecordRepository;
+import com.dataops.platform.persistence.util.PayloadHasher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
@@ -38,7 +39,27 @@ public class PersistenceService {
             @CacheEvict(cacheNames = {"analytics-stats", "analytics-sorted"}, allEntries = true)
     })
     public PersistedRecord saveViaJpa(String source, String type, Map<String, Object> payload) {
-        PersistedRecord record = buildRecord(source, type, payload);
+        return saveViaJpa(source, type, payload, null, null, null, null);
+    }
+
+    /**
+     * Persists a record together with its lineage/integrity metadata.
+     *
+     * <p>Kept as a separate overload (rather than a mandatory wider signature)
+     * so existing callers keep compiling unchanged. When {@code contentHash} is
+     * null it is derived deterministically from the payload, so every persisted
+     * record has an integrity hash even if the caller did not compute one.
+     */
+    @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = "records-by-source", key = "#source"),
+            @CacheEvict(cacheNames = {"analytics-stats", "analytics-sorted"}, allEntries = true)
+    })
+    public PersistedRecord saveViaJpa(String source, String type, Map<String, Object> payload,
+                                      String correlationId, String batchId,
+                                      String idempotencyKey, String contentHash) {
+        PersistedRecord record = buildRecord(source, type, payload, correlationId, batchId,
+                idempotencyKey, contentHash);
         return jpaRepo.save(record);
     }
 
@@ -48,9 +69,25 @@ public class PersistenceService {
             @CacheEvict(cacheNames = {"analytics-stats", "analytics-sorted"}, allEntries = true)
     })
     public List<PersistedRecord> saveBatchViaJpa(String source, String type, List<Map<String, Object>> payloads) {
+        return saveBatchViaJpa(source, type, payloads, null, null);
+    }
+
+    /**
+     * Batch insert with a shared {@code batchId} (one value per upload) and a
+     * per-record content hash.
+     */
+    @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = "records-by-source", key = "#source"),
+            @CacheEvict(cacheNames = {"analytics-stats", "analytics-sorted"}, allEntries = true)
+    })
+    public List<PersistedRecord> saveBatchViaJpa(String source, String type,
+                                                 List<Map<String, Object>> payloads,
+                                                 String batchId, String correlationId) {
         List<PersistedRecord> persistedRecords = new ArrayList<>(payloads.size());
         for (Map<String, Object> payload : payloads) {
-            persistedRecords.add(buildRecord(source, type, payload));
+            persistedRecords.add(buildRecord(source, type, payload, correlationId, batchId, null,
+                    PayloadHasher.hash(source, type, payload)));
         }
         // saveAll lets Hibernate batch the INSERTs (hibernate.jdbc.batch_size +
         // hibernate.order_inserts in application.yml) instead of issuing one
@@ -174,12 +211,35 @@ public class PersistenceService {
         return jpaRepo.findRecentRecords(source, PageRequest.of(0, effectiveLimit));
     }
 
+    /**
+     * Finds the record previously stored for a client-supplied idempotency key.
+     * Returns empty for null/blank keys so the read path is safe to call from
+     * non-idempotent requests.
+     */
+    @Transactional(readOnly = true)
+    public Optional<PersistedRecord> findBySourceAndIdempotencyKey(String source, String idempotencyKey) {
+        if (source == null || source.isBlank() || idempotencyKey == null || idempotencyKey.isBlank()) {
+            return Optional.empty();
+        }
+        return jpaRepo.findBySourceAndIdempotencyKey(source, idempotencyKey);
+    }
+
     private PersistedRecord buildRecord(String source, String type, Map<String, Object> payload) {
+        return buildRecord(source, type, payload, null, null, null, null);
+    }
+
+    private PersistedRecord buildRecord(String source, String type, Map<String, Object> payload,
+                                        String correlationId, String batchId,
+                                        String idempotencyKey, String contentHash) {
         PersistedRecord record = new PersistedRecord();
         record.setSource(source);
         record.setType(type);
         record.setIngestedAt(LocalDateTime.now());
         record.setPayload(Map.copyOf(payload));
+        record.setCorrelationId(correlationId);
+        record.setBatchId(batchId);
+        record.setIdempotencyKey(idempotencyKey);
+        record.setContentHash(contentHash != null ? contentHash : PayloadHasher.hash(source, type, payload));
         return record;
     }
 }

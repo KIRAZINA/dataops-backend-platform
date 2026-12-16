@@ -1,8 +1,10 @@
 package com.dataops.platform.inmemory.service;
 
+import com.dataops.platform.common.context.LineageContext;
 import com.dataops.platform.common.model.DataRecord;
 import com.dataops.platform.persistence.entity.PersistedRecord;
 import com.dataops.platform.persistence.service.PersistenceService;
+import com.dataops.platform.persistence.util.PayloadHasher;
 import com.dataops.platform.streaming.outbox.OutboxEvent;
 import com.dataops.platform.streaming.outbox.OutboxRepository;
 import com.dataops.platform.streaming.outbox.OutboxStatus;
@@ -11,32 +13,44 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Ingestion entry point: persists the record to JPA, appends a transactional
  * outbox row for the Kafka relay, then mirrors into the in-memory store.
  *
- * <p>The JPA insert and the outbox insert share this method's
- * {@code @Transactional} boundary (single DataSource / single transaction
- * manager in the monolith), which is the core guarantee of the transactional
- * outbox pattern: either both rows commit or neither does. The outbox failure
- * therefore propagates (never swallowed) so the record insert rolls back with
- * it.
+ * <p>The JPA insert and the outbox insert share one transaction (either both
+ * rows commit or neither does), which is the core guarantee of the
+ * transactional outbox pattern. The transaction is opened through a
+ * {@link TransactionTemplate} rather than a method annotation so that the
+ * idempotency pre-check and the post-commit in-memory mirror happen outside the
+ * transaction boundary. That ordering matters for concurrent replays: the
+ * authoritative row is visible before the request returns.
  *
  * <p>The outbox write is skipped entirely when Kafka is disabled
  * ({@code app.kafka.enabled=false}, the dev/test default) or when no
- * {@code OutboxRepository} bean is wired (standalone module-02 contexts
- * without JPA) — the NoOp bypass. The polling relay
+ * {@code OutboxRepository} bean is wired (standalone module-02 contexts without
+ * JPA) — the NoOp bypass. The polling relay
  * ({@code OutboxRelayService}) is likewise conditional on the same property,
  * so disabled mode performs zero outbox I/O.
+ *
+ * <p><b>Idempotency.</b> When an {@code Idempotency-Key} is supplied, the
+ * record previously stored for the same {@code (source, key)} pair is returned
+ * with {@code deduplicated=true}, and nothing new is written. The composite
+ * unique constraint in {@code V3} is the last line of defence for races
+ * between application instances; a duplicate-key failure is converted into the
+ * same replay result.
  */
 @Slf4j
 @Service
@@ -53,6 +67,13 @@ public class IngestionService {
     @Autowired(required = false)
     private ObjectMapper objectMapper;
 
+    /**
+     * Optional so plain unit tests can instantiate this service without a
+     * Spring context; production always has a single transaction manager.
+     */
+    @Autowired(required = false)
+    private TransactionTemplate transactionTemplate;
+
     @Value("${app.kafka.enabled:false}")
     private boolean kafkaEnabled;
 
@@ -61,11 +82,97 @@ public class IngestionService {
         this.storageService = storageService;
     }
 
-    @Transactional
+    /**
+     * Backwards-compatible single-record ingestion without lineage headers.
+     */
     public DataRecord ingest(String source, String type, Map<String, Object> payload) {
+        return ingest(source, type, payload, null, null).record();
+    }
+
+    /**
+     * Single-record ingestion with an optional idempotency key and batch id.
+     * The correlation id is read from {@link LineageContext}, which is populated
+     * by {@code CorrelationIdFilter} from the {@code X-Request-ID} header.
+     */
+    public IngestionResult ingest(String source, String type, Map<String, Object> payload,
+                                  String idempotencyKey, String batchId) {
+        String key = blankToNull(idempotencyKey);
+
+        if (key != null) {
+            Optional<PersistedRecord> existing =
+                    persistenceService.findBySourceAndIdempotencyKey(source, key);
+            if (existing.isPresent()) {
+                log.info("Idempotent replay for source={} key={} -> record id={}",
+                        source, key, existing.get().getId());
+                return IngestionResult.replayed(toDataRecord(existing.get(), existing.get().getPayload()));
+            }
+        }
+
+        String correlationId = LineageContext.getCorrelationId();
+        String contentHash = PayloadHasher.hash(source, type, payload);
+
+        DataRecord record;
+        try {
+            record = executeInTransaction(() ->
+                    persistSingle(source, type, payload, correlationId, batchId, key, contentHash));
+        } catch (DataIntegrityViolationException e) {
+            // Concurrent duplicate with the same (source, idempotencyKey). The
+            // insert transaction has rolled back, so the winner's row is now
+            // readable and can be returned as the replay response.
+            if (key != null) {
+                Optional<PersistedRecord> existing =
+                        persistenceService.findBySourceAndIdempotencyKey(source, key);
+                if (existing.isPresent()) {
+                    log.info("Concurrent idempotent replay for source={} key={} -> record id={}",
+                            source, key, existing.get().getId());
+                    return IngestionResult.replayed(
+                            toDataRecord(existing.get(), existing.get().getPayload()));
+                }
+            }
+            throw new IllegalStateException("Failed to persist record to database", e);
+        }
+
+        saveToInMemoryStore(record);
+        return IngestionResult.created(record);
+    }
+
+    /**
+     * Batch ingestion without an explicit batch id; a shared id is generated.
+     */
+    public List<DataRecord> ingestBatch(String source, String type,
+                                        List<Map<String, Object>> payloads) {
+        return ingestBatch(source, type, payloads, null);
+    }
+
+    /**
+     * Batch ingestion. Every record in the batch shares {@code batchId} (a
+     * generated id when none is supplied) and the current request's
+     * correlation id. Each record gets its own deterministic content hash.
+     */
+    public List<DataRecord> ingestBatch(String source, String type,
+                                        List<Map<String, Object>> payloads,
+                                        String batchId) {
+        String effectiveBatchId = blankToNull(batchId) != null
+                ? batchId
+                : UUID.randomUUID().toString();
+        String correlationId = LineageContext.getCorrelationId();
+
+        List<DataRecord> records = executeInTransaction(
+                () -> persistBatch(source, type, payloads, correlationId, effectiveBatchId));
+
+        records.forEach(this::saveToInMemoryStore);
+        return records;
+    }
+
+    private DataRecord persistSingle(String source, String type, Map<String, Object> payload,
+                                     String correlationId, String batchId,
+                                     String idempotencyKey, String contentHash) {
         PersistedRecord persisted;
         try {
-            persisted = persistenceService.saveViaJpa(source, type, payload);
+            persisted = persistenceService.saveViaJpa(source, type, payload, correlationId,
+                    batchId, idempotencyKey, contentHash);
+        } catch (DataIntegrityViolationException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Persistence failed for record", e);
             throw new IllegalStateException("Failed to persist record to database", e);
@@ -73,15 +180,16 @@ public class IngestionService {
 
         DataRecord record = toDataRecord(persisted, payload);
         writeOutboxEvent(persisted, record);
-        saveToInMemoryStore(record);
         return record;
     }
 
-    @Transactional
-    public List<DataRecord> ingestBatch(String source, String type, List<Map<String, Object>> payloads) {
+    private List<DataRecord> persistBatch(String source, String type,
+                                          List<Map<String, Object>> payloads,
+                                          String correlationId, String batchId) {
         List<PersistedRecord> persistedRecords;
         try {
-            persistedRecords = persistenceService.saveBatchViaJpa(source, type, payloads);
+            persistedRecords = persistenceService.saveBatchViaJpa(source, type, payloads,
+                    batchId, correlationId);
         } catch (Exception e) {
             log.warn("Persistence failed for batch", e);
             throw new IllegalStateException("Failed to persist records to database", e);
@@ -91,11 +199,9 @@ public class IngestionService {
         for (int i = 0; i < persistedRecords.size(); i++) {
             DataRecord record = toDataRecord(persistedRecords.get(i), payloads.get(i));
             writeOutboxEvent(persistedRecords.get(i), record);
-            saveToInMemoryStore(record);
             records.add(record);
         }
-
-        return List.copyOf(records);
+        return records;
     }
 
     private void writeOutboxEvent(PersistedRecord persisted, DataRecord record) {
@@ -110,6 +216,7 @@ public class IngestionService {
                     .payload(mapper.writeValueAsString(record))
                     .status(OutboxStatus.PENDING)
                     .retries(0)
+                    .correlationId(persisted.getCorrelationId())
                     .build();
             outboxRepository.save(outbox);
         } catch (JsonProcessingException e) {
@@ -137,6 +244,24 @@ public class IngestionService {
                 .type(persisted.getType())
                 .payload(Map.copyOf(payload))
                 .timestamp(ingestedAt.atZone(ZoneId.systemDefault()).toInstant())
+                .correlationId(persisted.getCorrelationId())
+                .batchId(persisted.getBatchId())
+                .contentHash(persisted.getContentHash() != null
+                        ? persisted.getContentHash()
+                        : PayloadHasher.hash(persisted.getSource(), persisted.getType(), payload))
+                .idempotencyKey(persisted.getIdempotencyKey())
                 .build();
+    }
+
+    private <T> T executeInTransaction(Supplier<T> work) {
+        if (transactionTemplate == null) {
+            // Plain unit-test path: no transaction manager available.
+            return work.get();
+        }
+        return transactionTemplate.execute(status -> work.get());
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 }

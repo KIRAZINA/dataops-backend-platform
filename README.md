@@ -46,6 +46,8 @@ Production-ready multi-module Spring Boot platform for data ingestion, durable s
 
 **Kafka (optional).** When `APP_KAFKA_ENABLED=true`, `KafkaDataProducer` publishes each outbox event to the `dataops-raw-ingest` topic and `OutboxRelayService` polls PENDING outbox rows, awaits broker acknowledgement, and flips rows to `PUBLISHED`/`FAILED`. When disabled (default), `NoOpKafkaProducer` handles the path and no broker traffic is produced.
 
+**Lineage & idempotency.** `CorrelationIdFilter` reads `X-Request-ID` (or generates one), puts it in the SLF4J MDC as `correlationId`, echoes it in the response, and persists it with the record so the same id rides along to the Kafka record header `X-Request-ID`. Send `Idempotency-Key` on `POST /api/v1/ingest/json|xml|file` to make a retry safe: the first call returns `201`, a replay with the same `(X-Source, Idempotency-Key)` returns `200` plus `X-Idempotent-Replay: true` and the original record, with no duplicate row or outbox event. `X-Source` overrides the default source (`api`, or `file-upload` for multipart). CSV/file batches share one generated `batch_id`, and every record carries a deterministic `content_hash` (SHA-256 over `source + type + canonical JSON`).
+
 ## Quick Start
 
 ### Local

@@ -45,7 +45,8 @@ class IngestionServiceTest {
     @DisplayName("Should save to in-memory store exactly once per ingest call")
     void shouldDelegateToInMemoryStore() {
         Map<String, Object> payload = Map.of("value", 42);
-        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap()))
+        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap(),
+                any(), any(), any(), any()))
                 .thenReturn(PersistedRecord.builder().id(7L).source("api").type("JSON").payload(payload).build());
 
         DataRecord result = ingestionService.ingest("api", "JSON", payload);
@@ -66,7 +67,7 @@ class IngestionServiceTest {
     @DisplayName("Should propagate persistence failures and not call in-memory store")
     void shouldPropagatePersistenceFailure() {
         Map<String, Object> payload = Map.of("value", 1);
-        when(persistenceService.saveViaJpa(any(), any(), anyMap()))
+        when(persistenceService.saveViaJpa(any(), any(), anyMap(), any(), any(), any(), any()))
                 .thenThrow(new RuntimeException("db down"));
 
         try {
@@ -81,7 +82,7 @@ class IngestionServiceTest {
     @DisplayName("Should still return record when in-memory store save fails")
     void shouldTolerateInMemorySaveFailure() {
         Map<String, Object> payload = Map.of("value", 1);
-        when(persistenceService.saveViaJpa(any(), any(), anyMap()))
+        when(persistenceService.saveViaJpa(any(), any(), anyMap(), any(), any(), any(), any()))
                 .thenReturn(PersistedRecord.builder().id(1L).source("api").type("JSON").payload(payload).build());
         org.mockito.Mockito.doThrow(new RuntimeException("oom")).when(storageService).saveRecord(any());
 
@@ -95,7 +96,7 @@ class IngestionServiceTest {
     void shouldSaveBatch() {
         Map<String, Object> p1 = Map.of("id", 1);
         Map<String, Object> p2 = Map.of("id", 2);
-        when(persistenceService.saveBatchViaJpa(eq("api"), eq("CSV"), anyList()))
+        when(persistenceService.saveBatchViaJpa(eq("api"), eq("CSV"), anyList(), any(), any()))
                 .thenReturn(List.of(
                         PersistedRecord.builder().id(10L).source("api").type("CSV").payload(p1).build(),
                         PersistedRecord.builder().id(11L).source("api").type("CSV").payload(p2).build()));

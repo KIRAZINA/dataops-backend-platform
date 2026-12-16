@@ -81,16 +81,33 @@ class FlywaySchemaValidationTest {
     }
 
     @Test
-    @DisplayName("Flyway applied V1 and V2 successfully")
-    void flywayAppliedBothMigrations() {
+    @DisplayName("Flyway applied V1, V2 and V3 successfully")
+    void flywayAppliedAllMigrations() {
         MigrationInfo[] applied = flyway.info().applied();
 
         List<String> versions = Arrays.stream(applied)
                 .map(info -> info.getVersion().getVersion())
                 .toList();
-        assertEquals(List.of("1", "2"), versions, "both migrations must be applied in order");
+        assertEquals(List.of("1", "2", "3"), versions, "all migrations must be applied in order");
         assertTrue(Arrays.stream(applied).allMatch(info -> info.getState() == MigrationState.SUCCESS),
                 "every Flyway migration must have succeeded");
+    }
+
+    @Test
+    @DisplayName("V3 lineage/idempotency columns exist on the migrated schema")
+    void lineageColumnsExist() {
+        Integer recordColumns = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                        + "WHERE TABLE_NAME = 'PERSISTED_RECORD' AND COLUMN_NAME IN "
+                        + "('CORRELATION_ID', 'BATCH_ID', 'IDEMPOTENCY_KEY', 'CONTENT_HASH')",
+                Integer.class);
+        assertEquals(4, recordColumns, "V3 must add all four lineage columns to persisted_record");
+
+        Integer outboxColumns = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                        + "WHERE TABLE_NAME = 'OUTBOX_EVENT' AND COLUMN_NAME = 'CORRELATION_ID'",
+                Integer.class);
+        assertEquals(1, outboxColumns, "V3 must add correlation_id to outbox_event");
     }
 
     @Test

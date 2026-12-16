@@ -71,4 +71,11 @@ public class OutboxEvent {
     @Column(name = "created_at", nullable = false, updatable = false)
     @CreationTimestamp
     private LocalDateTime createdAt;
+
+    /**
+     * Correlation id of the originating HTTP request. Propagated to the Kafka
+     * record header {@code X-Request-ID} by the relay.
+     */
+    @Column(name = "correlation_id", length = 64)
+    private String correlationId;
 }

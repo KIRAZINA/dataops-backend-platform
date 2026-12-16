@@ -19,6 +19,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
@@ -47,34 +48,34 @@ class IngestControllerTest {
     @DisplayName("Should persist JSON payload through persistence service")
     void ingestJsonSuccess() {
         Map<String, Object> payload = Map.of("value", 42, "name", "record");
-        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap()))
+        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap(), any(), any(), any(), any()))
                 .thenReturn(PersistedRecord.builder().id(1L).source("api").type("JSON").payload(payload).build());
 
         ResponseEntity<?> response = controller.ingestJson(payload);
 
         assertEquals(HttpStatus.CREATED, response.getStatusCode());
-        verify(persistenceService).saveViaJpa(eq("api"), eq("JSON"), anyMap());
+        verify(persistenceService).saveViaJpa(eq("api"), eq("JSON"), anyMap(), any(), any(), any(), any());
     }
 
     @Test
     @DisplayName("Should fail fast when JSON persistence fails")
     void ingestJsonRollbackOnPersistenceFailure() {
         Map<String, Object> payload = Map.of("value", 42, "name", "record");
-        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap()))
+        when(persistenceService.saveViaJpa(eq("api"), eq("JSON"), anyMap(), any(), any(), any(), any()))
                 .thenThrow(new RuntimeException("db unavailable"));
 
         assertThrows(IllegalStateException.class, () -> controller.ingestJson(payload));
-        verify(persistenceService).saveViaJpa(eq("api"), eq("JSON"), anyMap());
+        verify(persistenceService).saveViaJpa(eq("api"), eq("JSON"), anyMap(), any(), any(), any(), any());
     }
 
     @Test
     @DisplayName("Should fail fast when CSV persistence fails")
     void ingestCsvRollbackOnPersistenceFailure() {
         String csv = "id,name\n1,alpha\n2,beta";
-        when(persistenceService.saveBatchViaJpa(eq("api"), eq("CSV"), anyList()))
+        when(persistenceService.saveBatchViaJpa(eq("api"), eq("CSV"), anyList(), any(), any()))
                 .thenThrow(new RuntimeException("db unavailable"));
 
         assertThrows(IllegalStateException.class, () -> controller.ingestCsv(csv));
-        verify(persistenceService).saveBatchViaJpa(eq("api"), eq("CSV"), anyList());
+        verify(persistenceService).saveBatchViaJpa(eq("api"), eq("CSV"), anyList(), any(), any());
     }
 }

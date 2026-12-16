@@ -198,6 +198,10 @@ public class RecordsController {
                 .type(persisted.getType())
                 .payload(persisted.getPayload())
                 .timestamp(persisted.getIngestedAt().atZone(java.time.ZoneId.systemDefault()).toInstant())
+                .correlationId(persisted.getCorrelationId())
+                .batchId(persisted.getBatchId())
+                .contentHash(persisted.getContentHash())
+                .idempotencyKey(persisted.getIdempotencyKey())
                 .build();
     }
 }

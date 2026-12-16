@@ -24,4 +24,11 @@ public class NoOpKafkaProducer implements KafkaProducer {
                 topic, rawJsonPayload == null ? 0 : rawJsonPayload.length());
         return CompletableFuture.completedFuture(null);
     }
+
+    @Override
+    public CompletableFuture<Void> publish(String topic, String rawJsonPayload, String correlationId) {
+        log.info("Kafka disabled -> skipping publish: topic={}, payloadBytes={}, correlationId={}",
+                topic, rawJsonPayload == null ? 0 : rawJsonPayload.length(), correlationId);
+        return CompletableFuture.completedFuture(null);
+    }
 }

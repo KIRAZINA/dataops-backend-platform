@@ -122,8 +122,10 @@ public class OutboxRelayService {
         List<InFlightPublish> inFlight = new ArrayList<>(events.size());
         for (OutboxEvent event : events) {
             try {
-                CompletableFuture<Void> future =
-                        kafkaProducer.publish(RAW_INGEST_TOPIC, event.getPayload());
+                String correlationId = event.getCorrelationId();
+                CompletableFuture<Void> future = (correlationId == null || correlationId.isBlank())
+                        ? kafkaProducer.publish(RAW_INGEST_TOPIC, event.getPayload())
+                        : kafkaProducer.publish(RAW_INGEST_TOPIC, event.getPayload(), correlationId);
                 if (future == null) {
                     throw new IllegalStateException(
                             "KafkaProducer.publish returned a null future");

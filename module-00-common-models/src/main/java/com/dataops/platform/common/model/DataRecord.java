@@ -1,6 +1,7 @@
 package com.dataops.platform.common.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -16,6 +17,7 @@ import java.util.Map;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public class DataRecord {
 
     @NotBlank(message = "Key is required")
@@ -32,6 +34,32 @@ public class DataRecord {
 
     @Builder.Default
     private Instant timestamp = Instant.now();
+
+    /**
+     * End-to-end correlation id propagated from the {@code X-Request-ID} HTTP
+     * header through persistence and the Kafka record headers.
+     */
+    @JsonProperty("correlation_id")
+    private String correlationId;
+
+    /**
+     * Identifier shared by every record produced by one batch upload
+     * (CSV/file ingestion).
+     */
+    @JsonProperty("batch_id")
+    private String batchId;
+
+    /**
+     * Deterministic SHA-256 hash of {@code source + type + canonical payload}.
+     */
+    @JsonProperty("content_hash")
+    private String contentHash;
+
+    /**
+     * Client-supplied idempotency key scoped to {@code source}.
+     */
+    @JsonProperty("idempotency_key")
+    private String idempotencyKey;
 
     /**
      * Convenience alias for {@link #getKey()} kept for Java API compatibility.

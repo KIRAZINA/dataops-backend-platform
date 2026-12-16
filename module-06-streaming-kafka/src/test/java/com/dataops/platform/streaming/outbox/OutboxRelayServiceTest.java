@@ -184,6 +184,36 @@ class OutboxRelayServiceTest {
     }
 
     @Test
+    @DisplayName("Correlation id is passed to the producer when present")
+    void correlationIdIsPassedToProducer() {
+        OutboxEvent event = evt("agg-1", "{\"key\":\"a\"}");
+        event.setCorrelationId("trace-ops-9");
+        stubBatch(event);
+        when(kafkaProducer.publish(eq(OutboxRelayService.RAW_INGEST_TOPIC),
+                eq("{\"key\":\"a\"}"), eq("trace-ops-9")))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        relay.processOutbox();
+
+        verify(kafkaProducer).publish(OutboxRelayService.RAW_INGEST_TOPIC,
+                "{\"key\":\"a\"}", "trace-ops-9");
+        assertEquals(OutboxStatus.PUBLISHED, event.getStatus());
+    }
+
+    @Test
+    @DisplayName("Null correlation id keeps the two-argument producer call")
+    void nullCorrelationIdUsesLegacyCall() {
+        OutboxEvent event = evt("agg-1", "{\"key\":\"a\"}");
+        stubBatch(event);
+        stubPublish("{\"key\":\"a\"}", CompletableFuture.completedFuture(null));
+
+        relay.processOutbox();
+
+        verify(kafkaProducer).publish(OutboxRelayService.RAW_INGEST_TOPIC, "{\"key\":\"a\"}");
+        assertEquals(OutboxStatus.PUBLISHED, event.getStatus());
+    }
+
+    @Test
     @DisplayName("Relay polls with PENDING status and PageRequest of size 100")
     void relayUsesCorrectBatchSizeAndStatus() {
         when(repository.findBatchForUpdate(eq(OutboxStatus.PENDING), any(PageRequest.class)))
