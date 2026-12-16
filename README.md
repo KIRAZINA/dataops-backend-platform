@@ -10,7 +10,7 @@ Production-ready multi-module Spring Boot platform for data ingestion, durable s
 ## What It Does
 
 - Ingests JSON, CSV, XML, and uploaded files through `/api/v1/ingest/*` (authenticated with `X-API-Key`)
-- Persists every record to **PostgreSQL via JPA + Flyway**, which is the primary source of truth (H2 is used for local/dev and tests)
+- Persists every record to **PostgreSQL via JPA + Flyway**, which is the primary source of truth (H2 backs module slice tests and can be selected with `SPRING_DATASOURCE_URL` for local experimentation)
 - Mirrors recent records into a **bounded in-memory store** (`app.inmemory.max-records`, FIFO eviction when full) for low-latency reads
 - Runs **analytics against the database** with Caffeine caching (`analytics-stats`, `analytics-sorted`)
 - Exports records in **chunks** as JSON, CSV, or a custom binary stream (`app.export.chunk-size`)
@@ -225,7 +225,7 @@ Validation failures (`@Max`, `@Min`, `@Size`, unknown `sortBy`/`sortDir`,
 ## Notes
 
 - **Kafka** is disabled by default. When `app.kafka.enabled=false` (the default), a `NoOpKafkaProducer` bean is loaded and `publish()` calls are logged but produce no broker traffic — proven by `NoOpKafkaProducerIT`. Set `APP_KAFKA_ENABLED=true` (or `app.kafka.enabled: true`) to switch to the real `KafkaDataProducer`, which sends ingested records to the `dataops-raw-ingest` topic. The end-to-end outbox-to-Kafka path is exercised by `OutboxKafkaEndToEndIT` (Testcontainers-backed, gated by `-DrunDockerIT=true`).
-- **PostgreSQL via JPA + Flyway** is the primary source of truth; the default database for local runs is file-backed H2, and production uses Postgres via `docker-compose.yml`.
+- **PostgreSQL via JPA + Flyway** is the primary source of truth. The monolith's default datasource is PostgreSQL (`SPRING_DATASOURCE_URL`, default `jdbc:postgresql://localhost:5432/dataops`); H2 backs module slice tests and can be selected explicitly for local experimentation.
 - `InMemoryStorageService` is a bounded real-time mirror (`app.inmemory.max-records`), not the system of record.
 - `/api/v1/storage/export/binary` returns a custom binary stream produced by `BinaryRecordSerializer` (length-prefixed record frames). Round-trippable via `BinaryRecordSerializer.readRecord()`.
 

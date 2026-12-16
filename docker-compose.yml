@@ -55,13 +55,14 @@ services:
     ports:
       - "8080:8080"
     environment:
-      APP_KAFKA_ENABLED: "false"
+      # Overridable so `APP_KAFKA_ENABLED=true docker compose --profile kafka up -d`
+      # actually enables the real Kafka producer. Defaults to disabled.
+      APP_KAFKA_ENABLED: ${APP_KAFKA_ENABLED:-false}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/dataops
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: postgres
-      # Bootstrap servers default to the kafka service when the kafka profile is
-      # active; fall back to an empty value so the monolith starts cleanly with
-      # the NoOp producer when Kafka is not enabled/reachable.
+      # Defaults to the compose kafka service. Harmless when Kafka is disabled
+      # because the NoOp producer never opens a connection.
       SPRING_KAFKA_BOOTSTRAP_SERVERS: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
       # REQUIRED: supply a real API key. A secure default is provided for local compose usage.
       API_KEY: ${API_KEY:-dataops-secure-api-key-2026}
