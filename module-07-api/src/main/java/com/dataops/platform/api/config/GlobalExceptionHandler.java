@@ -1,5 +1,6 @@
 package com.dataops.platform.api.config;
 
+import com.dataops.platform.common.exception.RecordQuarantinedException;
 import com.dataops.platform.common.exception.RecordValidationException;
 import com.dataops.platform.common.exception.ValidationIssue;
 import jakarta.validation.ConstraintViolationException;
@@ -95,6 +96,27 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 ? issue.field()
                 : (issue.row() > 0 ? "row " + issue.row() : "record");
         return location + ": " + issue.message();
+    }
+
+    /**
+     * Data quality gate rejection. The payload was valid JSON but did not
+     * match the registered JSON Schema, so it was stored in quarantine rather
+     * than ingested. {@code 422} (not {@code 400}) signals "well-formed but
+     * semantically rejected"; the body includes the quarantine row id so the
+     * producer can replay it after fixing the payload or the schema.
+     */
+    @ExceptionHandler(RecordQuarantinedException.class)
+    public ResponseEntity<Object> handleRecordQuarantined(RecordQuarantinedException ex) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("timestamp", Instant.now());
+        body.put("status", HttpStatus.UNPROCESSABLE_ENTITY.value());
+        body.put("error", "Unprocessable Entity");
+        body.put("message", ex.getMessage());
+        body.put("quarantineId", ex.getQuarantineId());
+        body.put("source", ex.getSource());
+        body.put("type", ex.getType());
+        body.put("errors", ex.getIssues());
+        return new ResponseEntity<>(body, HttpStatus.UNPROCESSABLE_ENTITY);
     }
 
     @ExceptionHandler(IllegalStateException.class)

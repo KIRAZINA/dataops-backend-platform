@@ -3,6 +3,7 @@ package com.dataops.platform.inmemory.api;
 import com.dataops.platform.common.exception.RecordValidationException;
 import com.dataops.platform.common.exception.ValidationIssue;
 import com.dataops.platform.common.model.DataRecord;
+import com.dataops.platform.inmemory.service.BatchIngestionResult;
 import com.dataops.platform.inmemory.service.IngestionResult;
 import com.dataops.platform.inmemory.service.IngestionService;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -29,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -91,9 +93,11 @@ public class IngestController {
 
         List<Map<String, Object>> payloads = parseCsvContentMultipleRows(csv);
         String batchId = UUID.randomUUID().toString();
-        List<DataRecord> saved = ingestionService.ingestBatch(effectiveSource, "CSV", payloads, batchId);
-        log.info("Successfully saved {} CSV records with batchId={}", saved.size(), batchId);
-        return ResponseEntity.status(HttpStatus.CREATED).body(saved);
+        BatchIngestionResult result = ingestionService.ingestBatchDetailed(
+                effectiveSource, "CSV", payloads, batchId);
+        log.info("CSV batch batchId={} persisted={} quarantined={}",
+                batchId, result.records().size(), result.quarantined().size());
+        return batchResponse(result, payloads.size());
     }
 
     public ResponseEntity<?> ingestCsv(String csv) {
@@ -171,10 +175,14 @@ public class IngestController {
             }
             case "CSV" -> {
                 List<Map<String, Object>> payloads = parseCsvContentMultipleRows(content);
-                List<DataRecord> saved = ingestionService.ingestBatch(effectiveSource,
+                BatchIngestionResult result = ingestionService.ingestBatchDetailed(effectiveSource,
                         normalizedType, payloads, batchId);
-                log.info("Successfully saved CSV file upload with {} records", saved.size());
-                yield ResponseEntity.ok("Ingested " + saved.size() + " records successfully.");
+                log.info("CSV file upload batchId={} persisted={} quarantined={}",
+                        batchId, result.records().size(), result.quarantined().size());
+                if (result.hasQuarantine()) {
+                    yield batchResponse(result, payloads.size());
+                }
+                yield ResponseEntity.ok("Ingested " + result.records().size() + " records successfully.");
             }
             default -> {
                 log.warn("Unsupported file type: {}", type);
@@ -194,6 +202,32 @@ public class IngestController {
                     .body(result.record());
         }
         return ResponseEntity.status(HttpStatus.CREATED).body(result.record());
+    }
+
+    /**
+     * Batch response for CSV ingestion.
+     *
+     * <p>When every row passed the data quality gate the response is unchanged
+     * from the pre-gate contract: {@code 201} with the list of persisted
+     * records. When at least one row was rejected the response is {@code 422}
+     * and carries both the persisted records and the quarantine details
+     * (row number, quarantine id and schema validation issues) so the caller
+     * can fix and replay the rejected rows.
+     */
+    private ResponseEntity<?> batchResponse(BatchIngestionResult result, int totalRows) {
+        if (!result.hasQuarantine()) {
+            return ResponseEntity.status(HttpStatus.CREATED).body(result.records());
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("timestamp", Instant.now());
+        body.put("status", HttpStatus.UNPROCESSABLE_ENTITY.value());
+        body.put("error", "Unprocessable Entity");
+        body.put("message", result.quarantined().size() + " of " + totalRows
+                + " row(s) failed schema validation and were quarantined");
+        body.put("records", result.records());
+        body.put("quarantined", result.quarantined());
+        return new ResponseEntity<>(body, HttpStatus.UNPROCESSABLE_ENTITY);
     }
 
     private ResponseEntity<?> fileSingleResponse(IngestionResult result, String message) {

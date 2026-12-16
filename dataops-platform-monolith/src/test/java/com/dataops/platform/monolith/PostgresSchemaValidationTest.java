@@ -73,13 +73,13 @@ class PostgresSchemaValidationTest {
     private Flyway flyway;
 
     @Test
-    @DisplayName("Flyway V1/V2/V3 apply and Hibernate validates against PostgreSQL TEXT columns")
+    @DisplayName("Flyway V1/V2/V3/V4 apply and Hibernate validates against PostgreSQL TEXT columns")
     void flywayAndHibernateValidateOnPostgres() {
         MigrationInfo[] applied = flyway.info().applied();
         List<String> versions = Arrays.stream(applied)
                 .map(info -> info.getVersion().getVersion())
                 .toList();
-        assertEquals(List.of("1", "2", "3"), versions);
+        assertEquals(List.of("1", "2", "3", "4"), versions);
         assertTrue(Arrays.stream(applied).allMatch(info -> info.getState() == MigrationState.SUCCESS));
 
         assertEquals("text", jdbcTemplate.queryForObject(

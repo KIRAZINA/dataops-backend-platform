@@ -29,6 +29,10 @@
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <spring-boot.version>3.3.4</spring-boot.version>
+        <!-- JSON Schema (draft 4/6/7/2019-09/2020-12) validator. 1.5.x is the
+             Jackson 2 line used by Spring Boot 3.3; the 3.x line targets
+             Jackson 3 and would not work with this project. -->
+        <json-schema-validator.version>1.5.9</json-schema-validator.version>
     </properties>
 
     <dependencyManagement>
@@ -39,6 +43,11 @@
                 <version>${spring-boot.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.networknt</groupId>
+                <artifactId>json-schema-validator</artifactId>
+                <version>${json-schema-validator.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

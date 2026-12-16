@@ -29,8 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>Before Iteration 3 the monolith used {@code ddl-auto: update}, so schema
  * drift was silently "fixed" by Hibernate. This test runs the real Flyway
- * migrations {@code V1} (records) and {@code V2} (outbox) against H2 and fails
- * if any entity mapping no longer matches the migrated columns.
+ * migrations {@code V1} (records), {@code V2} (outbox), {@code V3} (lineage)
+ * and {@code V4} (schema registry + quarantine) against H2 and fails if any
+ * entity mapping no longer matches the migrated columns.
  */
 @SpringBootTest(
         classes = DataOpsMonolithApplication.class,
@@ -68,27 +69,29 @@ class FlywaySchemaValidationTest {
     private Flyway flyway;
 
     @Test
-    @DisplayName("Context starts with ddl-auto=validate and both migrated tables present")
+    @DisplayName("Context starts with ddl-auto=validate and all migrated tables present")
     void contextLoadsWithValidateMode() {
         assertEquals("validate", environment.getProperty("spring.jpa.hibernate.ddl-auto"),
                 "the monolith must validate the schema, never update it");
 
         Integer tables = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES "
-                        + "WHERE TABLE_NAME IN ('PERSISTED_RECORD', 'OUTBOX_EVENT')",
+                        + "WHERE TABLE_NAME IN ('PERSISTED_RECORD', 'OUTBOX_EVENT', "
+                        + "'DATA_SCHEMA', 'QUARANTINED_RECORD')",
                 Integer.class);
-        assertEquals(2, tables, "Flyway must have created both tables before JPA validation");
+        assertEquals(4, tables, "Flyway must have created all tables before JPA validation");
     }
 
     @Test
-    @DisplayName("Flyway applied V1, V2 and V3 successfully")
+    @DisplayName("Flyway applied V1, V2, V3 and V4 successfully")
     void flywayAppliedAllMigrations() {
         MigrationInfo[] applied = flyway.info().applied();
 
         List<String> versions = Arrays.stream(applied)
                 .map(info -> info.getVersion().getVersion())
                 .toList();
-        assertEquals(List.of("1", "2", "3"), versions, "all migrations must be applied in order");
+        assertEquals(List.of("1", "2", "3", "4"), versions,
+                "all migrations must be applied in order");
         assertTrue(Arrays.stream(applied).allMatch(info -> info.getState() == MigrationState.SUCCESS),
                 "every Flyway migration must have succeeded");
     }

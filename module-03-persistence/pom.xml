@@ -14,6 +14,14 @@
     <name>Module 03 – Persistence Layer (H2 + JDBC + JPA)</name>
 
     <dependencies>
+        <!-- Common validation/issues model (ValidationIssue) returned by the
+             schema validation gate. -->
+        <dependency>
+            <groupId>com.dataops.platform</groupId>
+            <artifactId>module-00-common-models</artifactId>
+            <version>0.0.1-SNAPSHOT</version>
+        </dependency>
+
         <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
@@ -40,6 +48,18 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <!-- JSON Schema validation for the data quality gate. -->
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+        </dependency>
+
+        <!-- Bounded cache of compiled JSON Schemas keyed by (source, type, version). -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
         </dependency>
 
         <dependency>

@@ -1,9 +1,13 @@
 package com.dataops.platform.inmemory.service;
 
 import com.dataops.platform.common.context.LineageContext;
+import com.dataops.platform.common.exception.RecordQuarantinedException;
+import com.dataops.platform.common.exception.ValidationIssue;
 import com.dataops.platform.common.model.DataRecord;
 import com.dataops.platform.persistence.entity.PersistedRecord;
 import com.dataops.platform.persistence.service.PersistenceService;
+import com.dataops.platform.persistence.service.QuarantineService;
+import com.dataops.platform.persistence.service.SchemaValidationService;
 import com.dataops.platform.persistence.util.PayloadHasher;
 import com.dataops.platform.streaming.outbox.OutboxEvent;
 import com.dataops.platform.streaming.outbox.OutboxRepository;
@@ -51,6 +55,13 @@ import java.util.function.Supplier;
  * unique constraint in {@code V3} is the last line of defence for races
  * between application instances; a duplicate-key failure is converted into the
  * same replay result.
+ *
+ * <p><b>Data quality gate.</b> Before any write, the payload is validated
+ * against the JSON Schema registered for {@code (source, type)}. Pairs without
+ * an active schema are pass-through (zero behaviour change). A rejected
+ * payload is stored in {@code quarantined_record} in its own transaction and
+ * {@link RecordQuarantinedException} is thrown; nothing reaches
+ * {@code persisted_record}, the outbox, or the in-memory mirror.
  */
 @Slf4j
 @Service
@@ -66,6 +77,12 @@ public class IngestionService {
 
     @Autowired(required = false)
     private ObjectMapper objectMapper;
+
+    @Autowired(required = false)
+    private SchemaValidationService schemaValidationService;
+
+    @Autowired(required = false)
+    private QuarantineService quarantineService;
 
     /**
      * Optional so plain unit tests can instantiate this service without a
@@ -109,6 +126,7 @@ public class IngestionService {
         }
 
         String correlationId = LineageContext.getCorrelationId();
+        rejectIfInvalid(source, type, payload, correlationId, batchId, key);
         String contentHash = PayloadHasher.hash(source, type, payload);
 
         DataRecord record;
@@ -148,20 +166,101 @@ public class IngestionService {
      * Batch ingestion. Every record in the batch shares {@code batchId} (a
      * generated id when none is supplied) and the current request's
      * correlation id. Each record gets its own deterministic content hash.
+     *
+     * <p>Rejected rows are quarantined and omitted from the returned list; use
+     * {@link #ingestBatchDetailed} when the caller needs the quarantine
+     * details (the CSV endpoint does).
      */
     public List<DataRecord> ingestBatch(String source, String type,
                                         List<Map<String, Object>> payloads,
                                         String batchId) {
+        return ingestBatchDetailed(source, type, payloads, batchId).records();
+    }
+
+    /**
+     * Batch ingestion with per-row data quality enforcement.
+     *
+     * <p>Each row is validated independently. Valid rows are persisted in one
+     * transaction; invalid rows are quarantined individually (own transaction)
+     * and reported back through {@link BatchIngestionResult#quarantined()}.
+     * When no schema is registered for {@code (source, type)} every row passes,
+     * so the pre-gate behaviour is preserved exactly.
+     */
+    public BatchIngestionResult ingestBatchDetailed(String source, String type,
+                                                    List<Map<String, Object>> payloads,
+                                                    String batchId) {
         String effectiveBatchId = blankToNull(batchId) != null
                 ? batchId
                 : UUID.randomUUID().toString();
         String correlationId = LineageContext.getCorrelationId();
 
-        List<DataRecord> records = executeInTransaction(
-                () -> persistBatch(source, type, payloads, correlationId, effectiveBatchId));
+        List<Map<String, Object>> validPayloads = new ArrayList<>(payloads.size());
+        List<BatchIngestionResult.QuarantinedRow> quarantined = new ArrayList<>();
+
+        for (int i = 0; i < payloads.size(); i++) {
+            Map<String, Object> payload = payloads.get(i);
+            int rowNumber = i + 1;
+            List<ValidationIssue> issues = validate(source, type, payload);
+            if (issues.isEmpty()) {
+                validPayloads.add(payload);
+                continue;
+            }
+            List<ValidationIssue> rowIssues = issues.stream()
+                    .map(issue -> ValidationIssue.of(rowNumber, issue.field(), issue.message()))
+                    .toList();
+            Long quarantineId = quarantine(source, type, payload, rowIssues,
+                    correlationId, effectiveBatchId, null);
+            quarantined.add(new BatchIngestionResult.QuarantinedRow(rowNumber, quarantineId, rowIssues));
+        }
+
+        List<DataRecord> records = validPayloads.isEmpty()
+                ? List.of()
+                : executeInTransaction(() -> persistBatch(source, type, validPayloads,
+                        correlationId, effectiveBatchId));
 
         records.forEach(this::saveToInMemoryStore);
-        return records;
+
+        if (!quarantined.isEmpty()) {
+            log.warn("Batch source={} type={} batchId={} quarantined {} of {} row(s)",
+                    source, type, effectiveBatchId, quarantined.size(), payloads.size());
+        }
+        return new BatchIngestionResult(records, quarantined);
+    }
+
+    /**
+     * Runs the schema gate, storing the payload in quarantine and throwing
+     * {@link RecordQuarantinedException} when issues are found. No-op when no
+     * schema is registered for the pair (or no validation service is wired in
+     * plain unit tests).
+     */
+    private void rejectIfInvalid(String source, String type, Map<String, Object> payload,
+                                 String correlationId, String batchId, String idempotencyKey) {
+        List<ValidationIssue> issues = validate(source, type, payload);
+        if (issues.isEmpty()) {
+            return;
+        }
+        Long quarantineId = quarantine(source, type, payload, issues,
+                correlationId, batchId, idempotencyKey);
+        throw new RecordQuarantinedException(quarantineId, source, type, issues);
+    }
+
+    private List<ValidationIssue> validate(String source, String type, Map<String, Object> payload) {
+        if (schemaValidationService == null) {
+            return List.of();
+        }
+        return schemaValidationService.validate(source, type, payload);
+    }
+
+    private Long quarantine(String source, String type, Map<String, Object> payload,
+                            List<ValidationIssue> issues, String correlationId,
+                            String batchId, String idempotencyKey) {
+        if (quarantineService == null) {
+            log.error("Schema validation rejected source={} type={} but no QuarantineService is wired",
+                    source, type);
+            return null;
+        }
+        return quarantineService.quarantine(source, type, payload, issues,
+                correlationId, batchId, idempotencyKey).getId();
     }
 
     private DataRecord persistSingle(String source, String type, Map<String, Object> payload,
