@@ -1,0 +1,3 @@
+# k6 result artifacts (summaries, NDJSON streams, screenshots)
+results/
+*.ndjson
