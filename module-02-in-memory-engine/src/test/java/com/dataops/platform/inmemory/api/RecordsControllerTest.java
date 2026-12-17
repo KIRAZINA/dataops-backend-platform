@@ -2,6 +2,7 @@ package com.dataops.platform.inmemory.api;
 
 import com.dataops.platform.persistence.entity.PersistedRecord;
 import com.dataops.platform.persistence.service.PersistenceService;
+import com.dataops.platform.inmemory.service.IngestionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -41,11 +42,14 @@ class RecordsControllerTest {
     @Mock
     private PersistenceService persistenceService;
 
+    @Mock
+    private IngestionService ingestionService;
+
     private RecordsController controller;
 
     @BeforeEach
     void setUp() {
-        controller = new RecordsController(persistenceService);
+        controller = new RecordsController(persistenceService, ingestionService);
     }
 
     private PersistedRecord record(long id) {

@@ -2,6 +2,7 @@ package com.dataops.platform.inmemory.api;
 
 import com.dataops.platform.common.dto.PagedResponse;
 import com.dataops.platform.common.model.DataRecord;
+import com.dataops.platform.inmemory.service.IngestionService;
 import com.dataops.platform.persistence.entity.PersistedRecord;
 import com.dataops.platform.persistence.repository.jpa.RecordSpecifications;
 import com.dataops.platform.persistence.service.PersistenceService;
@@ -60,6 +61,7 @@ public class RecordsController {
     private static final int MAX_TYPE_LENGTH = 50;
 
     private final PersistenceService persistenceService;
+    private final IngestionService ingestionService;
 
     /**
      * Retrieve records with optional filters, sort, and pagination.
@@ -189,6 +191,35 @@ public class RecordsController {
                     log.warn("Record not found with ID: {}", id);
                     return ResponseEntity.notFound().build();
                 });
+    }
+
+    /**
+     * Delete a single record by ID.
+     *
+     * <p>Deletion is managed, not a raw repository call: the record row and a
+     * {@code RECORD_DELETED} outbox event (when Kafka is enabled) are written in
+     * one transaction, and the in-memory mirror plus analytics caches are
+     * updated so the record disappears from every read path immediately.
+     *
+     * @param id the record ID
+     * @return {@code 204 No Content} when deleted, {@code 404 Not Found} when
+     *         the id is non-numeric or no such record exists
+     */
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deleteRecord(@PathVariable @NotBlank String id) {
+        log.info("Deleting record by ID: {}", id);
+
+        Long parsedId;
+        try {
+            parsedId = Long.parseLong(id);
+        } catch (NumberFormatException e) {
+            log.warn("Invalid record id format for delete: {}", id);
+            return ResponseEntity.notFound().build();
+        }
+
+        return ingestionService.deleteRecord(parsedId)
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.notFound().build();
     }
 
     private DataRecord toDataRecord(PersistedRecord persisted) {

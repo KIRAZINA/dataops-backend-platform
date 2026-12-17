@@ -78,6 +78,12 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
+        <!-- Micrometer counters for the Airlock observability metrics. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>

@@ -62,6 +62,12 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
+        <!-- Micrometer counter for the retention purge metric. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>

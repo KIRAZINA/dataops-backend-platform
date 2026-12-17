@@ -60,4 +60,16 @@ app:
   security:
     # No insecure default. Must be supplied via API_KEY env var (or app.security.api-key property).
     # In dev/local/test profiles a missing key is tolerated for local experimentation.
+    # This key carries ROLE_PLATFORM_ADMIN (full access) and preserves the original
+    # single-key behaviour.
     api-key: ${API_KEY:}
+    # Optional least-privilege keys. Leave blank to disable a role entirely.
+    # WRITER_API_KEY grants ROLE_INGEST_WRITER (ingest only).
+    writer-api-key: ${WRITER_API_KEY:}
+    # READER_API_KEY grants ROLE_DATA_READER (records/analytics/export/schema reads).
+    reader-api-key: ${READER_API_KEY:}
+  retention:
+    # Days of records to retain. 0 (the default) disables retention cleanup.
+    days: ${APP_RETENTION_DAYS:0}
+    # Hourly by default (Spring 6-field cron: second minute hour day month weekday).
+    cron: "${APP_RETENTION_CRON:0 0 * * * *}"

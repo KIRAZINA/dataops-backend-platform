@@ -5,10 +5,12 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -74,4 +76,17 @@ public interface JpaRecordRepository
      * unconditionally for non-idempotent requests.
      */
     Optional<PersistedRecord> findBySourceAndIdempotencyKey(String source, String idempotencyKey);
+
+    /**
+     * Bulk delete used by the retention policy. {@code clearAutomatically} and
+     * {@code flushAutomatically} keep the persistence context consistent with
+     * the rows removed by the bulk statement.
+     *
+     * @param cutoff exclusive upper bound on {@code ingestedAt}; rows strictly
+     *               older than this value are deleted
+     * @return number of rows deleted
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM PersistedRecord r WHERE r.ingestedAt < :cutoff")
+    int deleteByIngestedAtBefore(@Param("cutoff") LocalDateTime cutoff);
 }

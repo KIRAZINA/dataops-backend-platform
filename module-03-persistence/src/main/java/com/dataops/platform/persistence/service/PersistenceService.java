@@ -142,6 +142,31 @@ public class PersistenceService {
         return jpaRepo.findById(id);
     }
 
+    /**
+     * Deletes a single record by primary key.
+     *
+     * <p>Evicts every cached read that could still expose the deleted row:
+     * the per-source listing cache and both analytics caches. Evicting all
+     * entries of {@code records-by-source} is deliberate — the source of the
+     * deleted row is only known after a lookup, and a stale listing would keep
+     * returning the record even though it is gone from the database.
+     *
+     * @return {@code true} when a row was deleted, {@code false} when the id
+     *         was null or no such row existed (idempotent delete semantics)
+     */
+    @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = "records-by-source", allEntries = true),
+            @CacheEvict(cacheNames = {"analytics-stats", "analytics-sorted"}, allEntries = true)
+    })
+    public boolean deleteById(Long id) {
+        if (id == null || !jpaRepo.existsById(id)) {
+            return false;
+        }
+        jpaRepo.deleteById(id);
+        return true;
+    }
+
     @Transactional(readOnly = true)
     public List<PersistedRecord> findBySource(String source) {
         return jpaRepo.findBySourceOrderByIngestedAtDesc(source);

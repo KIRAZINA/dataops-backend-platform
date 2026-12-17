@@ -229,21 +229,36 @@ public class InMemoryStorageService {
     }
 
     public void removeById(String id) {
-        log.debug("Removing record with ID: {}", id);
+        removeByKey(id);
+    }
+
+    /**
+     * Removes the record indexed under {@code key}. In practice the record key
+     * and id are the same value (both are the database id stringified), so this
+     * is the deletion entry point used by the record lifecycle service.
+     *
+     * @return {@code true} when a record was present and removed
+     */
+    public boolean removeByKey(String key) {
+        log.debug("Removing record with key: {}", key);
+        if (key == null) {
+            return false;
+        }
         writeLock.lock();
         try {
-            DataRecord record = idIndex.remove(id);
+            DataRecord record = idIndex.remove(key);
             if (record == null) {
-                log.warn("Attempted to remove non-existent record with ID: {}", id);
-                return;
+                log.warn("Attempted to remove non-existent record with key: {}", key);
+                return false;
             }
 
             records.remove(record);
             removeFromIndex(sourceIndex, record.getSource(), record);
             removeFromIndex(typeIndex, record.getType(), record);
-            insertionOrder.remove(id);
+            insertionOrder.remove(key);
 
-            log.info("Removed record with ID: {}", id);
+            log.info("Removed record with key: {}", key);
+            return true;
         } finally {
             writeLock.unlock();
         }

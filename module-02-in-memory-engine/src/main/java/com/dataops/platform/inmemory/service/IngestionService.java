@@ -14,11 +14,14 @@ import com.dataops.platform.streaming.outbox.OutboxRepository;
 import com.dataops.platform.streaming.outbox.OutboxStatus;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -62,12 +65,22 @@ import java.util.function.Supplier;
  * payload is stored in {@code quarantined_record} in its own transaction and
  * {@link RecordQuarantinedException} is thrown; nothing reaches
  * {@code persisted_record}, the outbox, or the in-memory mirror.
+ *
+ * <p><b>Observability.</b> When a Micrometer {@link MeterRegistry} is present,
+ * the service records {@code dataops.records.ingested},
+ * {@code dataops.records.deduplicated} and {@code dataops.records.quarantined}
+ * counters. All metrics are optional and never affect ingestion.
  */
 @Slf4j
 @Service
 public class IngestionService {
 
     private static final String OUTBOX_EVENT_TYPE = "DATA_RECORD_INGESTED";
+    private static final String OUTBOX_DELETED_EVENT_TYPE = "RECORD_DELETED";
+
+    private static final String METRIC_INGESTED = "dataops.records.ingested";
+    private static final String METRIC_DEDUPLICATED = "dataops.records.deduplicated";
+    private static final String METRIC_QUARANTINED = "dataops.records.quarantined";
 
     private final PersistenceService persistenceService;
     private final InMemoryStorageService storageService;
@@ -83,6 +96,9 @@ public class IngestionService {
 
     @Autowired(required = false)
     private QuarantineService quarantineService;
+
+    @Autowired(required = false)
+    private MeterRegistry meterRegistry;
 
     /**
      * Optional so plain unit tests can instantiate this service without a
@@ -121,6 +137,7 @@ public class IngestionService {
             if (existing.isPresent()) {
                 log.info("Idempotent replay for source={} key={} -> record id={}",
                         source, key, existing.get().getId());
+                incrementDeduplicated(source);
                 return IngestionResult.replayed(toDataRecord(existing.get(), existing.get().getPayload()));
             }
         }
@@ -143,6 +160,7 @@ public class IngestionService {
                 if (existing.isPresent()) {
                     log.info("Concurrent idempotent replay for source={} key={} -> record id={}",
                             source, key, existing.get().getId());
+                    incrementDeduplicated(source);
                     return IngestionResult.replayed(
                             toDataRecord(existing.get(), existing.get().getPayload()));
                 }
@@ -151,6 +169,7 @@ public class IngestionService {
         }
 
         saveToInMemoryStore(record);
+        incrementIngested(source, type);
         return IngestionResult.created(record);
     }
 
@@ -219,6 +238,7 @@ public class IngestionService {
                         correlationId, effectiveBatchId));
 
         records.forEach(this::saveToInMemoryStore);
+        records.forEach(record -> incrementIngested(source, type));
 
         if (!quarantined.isEmpty()) {
             log.warn("Batch source={} type={} batchId={} quarantined {} of {} row(s)",
@@ -254,6 +274,7 @@ public class IngestionService {
     private Long quarantine(String source, String type, Map<String, Object> payload,
                             List<ValidationIssue> issues, String correlationId,
                             String batchId, String idempotencyKey) {
+        incrementQuarantined(source, type);
         if (quarantineService == null) {
             log.error("Schema validation rejected source={} type={} but no QuarantineService is wired",
                     source, type);
@@ -261,6 +282,90 @@ public class IngestionService {
         }
         return quarantineService.quarantine(source, type, payload, issues,
                 correlationId, batchId, idempotencyKey).getId();
+    }
+
+    /**
+     * Deletes a persisted record and keeps every derived store in sync.
+     *
+     * <p>The database delete and the {@code RECORD_DELETED} outbox event (only
+     * when Kafka is enabled) share one transaction, so a consumer can never
+     * observe a deletion event for a row that still exists. The in-memory
+     * mirror is updated afterwards on a best-effort basis — it is a cache, not
+     * the source of truth, so a failure there must not fail the delete.
+     *
+     * @return {@code true} when the record existed and was deleted,
+     *         {@code false} when no record with that id exists
+     */
+    @Transactional
+    public boolean deleteRecord(Long id) {
+        if (id == null) {
+            return false;
+        }
+        Optional<PersistedRecord> existing = persistenceService.findById(id);
+        if (existing.isEmpty()) {
+            return false;
+        }
+
+        PersistedRecord record = existing.get();
+        persistenceService.deleteById(id);
+        writeRecordDeletedOutbox(record);
+        removeFromInMemoryStore(id);
+        log.info("Deleted record id={} source={} type={}",
+                id, record.getSource(), record.getType());
+        return true;
+    }
+
+    private void writeRecordDeletedOutbox(PersistedRecord record) {
+        if (!kafkaEnabled || outboxRepository == null) {
+            return;
+        }
+        OutboxEvent outbox = OutboxEvent.builder()
+                .aggregateId(String.valueOf(record.getId()))
+                .eventType(OUTBOX_DELETED_EVENT_TYPE)
+                .payload("{\"id\":\"" + record.getId()
+                        + "\",\"source\":\"" + record.getSource() + "\"}")
+                .status(OutboxStatus.PENDING)
+                .retries(0)
+                .correlationId(LineageContext.getCorrelationId())
+                .build();
+        outboxRepository.save(outbox);
+    }
+
+    private void removeFromInMemoryStore(Long id) {
+        try {
+            storageService.removeByKey(String.valueOf(id));
+        } catch (Exception e) {
+            log.warn("In-memory removal failed for deleted record id={} (DB delete already committed): {}",
+                    id, e.getMessage());
+        }
+    }
+
+    private void incrementIngested(String source, String type) {
+        incrementCounter(METRIC_INGESTED, "source", source, "type", type);
+    }
+
+    private void incrementDeduplicated(String source) {
+        incrementCounter(METRIC_DEDUPLICATED, "source", source);
+    }
+
+    private void incrementQuarantined(String source, String type) {
+        incrementCounter(METRIC_QUARANTINED, "source", source, "type", type);
+    }
+
+    /**
+     * Registers and increments a counter when a {@link MeterRegistry} is
+     * available. Metrics are strictly best-effort: a registry failure must
+     * never break ingestion.
+     */
+    private void incrementCounter(String name, String... tags) {
+        if (meterRegistry == null) {
+            return;
+        }
+        try {
+            Counter.builder(name).tags(tags).register(meterRegistry).increment();
+        } catch (Exception e) {
+            log.debug("Failed to increment metric {}: {}", name, e.getMessage());
+        }
     }
 
     private DataRecord persistSingle(String source, String type, Map<String, Object> payload,
