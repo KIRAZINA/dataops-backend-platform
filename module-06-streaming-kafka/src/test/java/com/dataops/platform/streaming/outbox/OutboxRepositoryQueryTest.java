@@ -78,6 +78,30 @@ class OutboxRepositoryQueryTest {
     }
 
     @Test
+    @DisplayName("findBatchForUpdate returns oldest PENDING rows up to batch size")
+    void findBatchForUpdateReturnsOldestPendingUpToLimit() {
+        OutboxEvent p1 = event("p1", OutboxStatus.PENDING, 0);
+        OutboxEvent p2 = event("p2", OutboxStatus.PENDING, 0);
+        OutboxEvent p3 = event("p3", OutboxStatus.PENDING, 0);
+        outboxRepository.saveAll(List.of(
+                event("ok", OutboxStatus.PUBLISHED, 0),
+                p1,
+                p2,
+                event("bad", OutboxStatus.FAILED, 3),
+                p3));
+        em.flush();
+
+        List<OutboxEvent> batch = outboxRepository.findBatchForUpdate(
+                OutboxStatus.PENDING, PageRequest.of(0, 2));
+
+        assertEquals(2, batch.size(), "batch must respect the requested page size");
+        assertTrue(batch.stream().allMatch(e -> e.getStatus() == OutboxStatus.PENDING),
+                "only PENDING rows must be returned");
+        assertTrue(!batch.get(0).getCreatedAt().isAfter(batch.get(1).getCreatedAt()),
+                "events must be returned oldest-first");
+    }
+
+    @Test
     @DisplayName("resetAllFailedToPending requeues every FAILED row and resets retries")
     void resetAllFailedToPendingRequeuesOnlyFailed() {
         OutboxEvent failed1 = event("bad1", OutboxStatus.FAILED, 3);

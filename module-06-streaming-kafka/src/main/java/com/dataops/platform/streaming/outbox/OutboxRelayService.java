@@ -44,9 +44,12 @@ import java.util.concurrent.TimeoutException;
  * other events in the same batch from being marked {@code PUBLISHED}.
  *
  * <p>Each batch is processed inside a single {@code @Transactional} so the
- * SELECT FOR UPDATE locks and the subsequent status updates commit together.
- * The pessimistic lock on {@link OutboxRepository#findBatchForUpdate}
- * prevents two concurrent relay instances from double-publishing the same row.
+ * SELECT FOR UPDATE SKIP LOCKED locks and the subsequent status updates commit
+ * together. The skip-locked pessimistic lock on
+ * {@link OutboxRepository#findBatchForUpdate} lets multiple relay replicas drain
+ * the outbox in parallel: rows locked by another in-flight batch are skipped
+ * instead of blocking the poller, which prevents both duplicate publishes and
+ * lock contention between replicas.
  *
  * <h3>Disabling</h3>
  * The service is gated on {@code app.kafka.enabled=true}. When the property
