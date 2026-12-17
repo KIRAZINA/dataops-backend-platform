@@ -213,10 +213,12 @@ class RecordDeletionAndRetentionTest {
     }
 
     private void insertRecord(String source, LocalDateTime ingestedAt, String payload) {
+        Long id = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(MAX(id), 0) + 1 FROM persisted_record", Long.class);
         jdbcTemplate.update(
-                "INSERT INTO persisted_record (source, type, ingested_at, payload, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?)",
-                source, "JSON", ingestedAt, payload, ingestedAt);
+                "INSERT INTO persisted_record (id, source, type, ingested_at, payload, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)",
+                id, source, "JSON", ingestedAt, payload, ingestedAt);
     }
 
     private long countBySource(String source) {

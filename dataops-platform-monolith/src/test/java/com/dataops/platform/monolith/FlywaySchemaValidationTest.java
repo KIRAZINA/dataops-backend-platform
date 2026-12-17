@@ -29,9 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>Before Iteration 3 the monolith used {@code ddl-auto: update}, so schema
  * drift was silently "fixed" by Hibernate. This test runs the real Flyway
- * migrations {@code V1} (records), {@code V2} (outbox), {@code V3} (lineage)
- * and {@code V4} (schema registry + quarantine) against H2 and fails if any
- * entity mapping no longer matches the migrated columns.
+ * migrations {@code V1} (records), {@code V2} (outbox), {@code V3} (lineage),
+ * {@code V4} (schema registry + quarantine) and {@code V5} (sequences) against
+ * H2 and fails if any entity mapping no longer matches the migrated columns.
  */
 @SpringBootTest(
         classes = DataOpsMonolithApplication.class,
@@ -83,14 +83,14 @@ class FlywaySchemaValidationTest {
     }
 
     @Test
-    @DisplayName("Flyway applied V1, V2, V3 and V4 successfully")
+    @DisplayName("Flyway applied V1, V2, V3, V4 and V5 successfully")
     void flywayAppliedAllMigrations() {
         MigrationInfo[] applied = flyway.info().applied();
 
         List<String> versions = Arrays.stream(applied)
                 .map(info -> info.getVersion().getVersion())
                 .toList();
-        assertEquals(List.of("1", "2", "3", "4"), versions,
+        assertEquals(List.of("1", "2", "3", "4", "5"), versions,
                 "all migrations must be applied in order");
         assertTrue(Arrays.stream(applied).allMatch(info -> info.getState() == MigrationState.SUCCESS),
                 "every Flyway migration must have succeeded");

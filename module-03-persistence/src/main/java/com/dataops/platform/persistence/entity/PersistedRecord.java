@@ -8,6 +8,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
+import jakarta.persistence.SequenceGenerator;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
@@ -42,7 +43,10 @@ import java.util.Map;
 public class PersistedRecord {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "persisted_record_seq_gen")
+    @SequenceGenerator(name = "persisted_record_seq_gen",
+            sequenceName = "persisted_record_seq",
+            allocationSize = 50)
     private Long id;
 
     @Column(nullable = false, length = 255)
