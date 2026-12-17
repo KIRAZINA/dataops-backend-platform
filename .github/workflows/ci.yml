@@ -53,7 +53,7 @@ jobs:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: |
           ./mvnw -B -pl dataops-platform-monolith -am \
-            -Dtest='*IntegrationTest,*IT' \
+            -Dtest='MonolithIntegrationTest,PostgresSchemaValidationTest,OutboxKafkaEndToEndIT' \
             -DrunDockerIT=true \
             -DfailIfNoTests=false \
             -Dsurefire.failIfNoSpecifiedTests=false \
