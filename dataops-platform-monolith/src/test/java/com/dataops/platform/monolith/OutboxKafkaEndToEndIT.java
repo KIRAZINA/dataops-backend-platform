@@ -12,6 +12,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -26,12 +27,13 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.DynamicPropertyRegistry;
-import org.testcontainers.containers.KafkaContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.utility.DockerImageName;
 
 import java.time.Duration;
@@ -75,8 +77,8 @@ import static org.junit.jupiter.api.Assertions.fail;
                 "spring.flyway.validate-on-migrate=true",
                 "app.kafka.enabled=true",
                 "app.kafka.outbox.publish-timeout-ms=5000",
-                "spring.kafka.key-serializer=org.apache.kafka.common.serialization.StringSerializer",
-                "spring.kafka.value-serializer=org.springframework.kafka.support.serializer.JsonSerializer",
+                "spring.kafka.producer.key-serializer=org.apache.kafka.common.serialization.StringSerializer",
+                "spring.kafka.producer.value-serializer=org.springframework.kafka.support.serializer.JsonSerializer",
                 "API_KEY=test-key"
         })
 @DisplayName("Outbox to Kafka end-to-end (Testcontainers, KRaft)")
@@ -97,7 +99,7 @@ class OutboxKafkaEndToEndIT {
 
     @Container
     static final KafkaContainer KAFKA = new KafkaContainer(
-            DockerImageName.parse("apache/kafka:3.8.0").asCompatibleSubstituteFor("confluentinc/cp-kafka"));
+            DockerImageName.parse("apache/kafka:3.8.0"));
 
     @LocalServerPort
     int port;
@@ -111,6 +113,13 @@ class OutboxKafkaEndToEndIT {
     @DynamicPropertySource
     static void kafkaProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
+    }
+
+    @BeforeEach
+    void useJdkHttpClient() {
+        // HttpURLConnection throws HttpRetryException instead of returning a 401
+        // response when a POST body hits an authentication failure.
+        restTemplate.getRestTemplate().setRequestFactory(new JdkClientHttpRequestFactory());
     }
 
     private HttpHeaders authedHeaders() {
@@ -184,10 +193,6 @@ class OutboxKafkaEndToEndIT {
         boolean found = false;
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props)) {
             consumer.subscribe(List.of(TOPIC));
-            // Let the consumer join the group / get an assignment before asserting.
-            for (int i = 0; i < 10; i++) {
-                consumer.poll(Duration.ofMillis(200));
-            }
             while (System.currentTimeMillis() < deadline && !found) {
                 ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(1));
                 for (ConsumerRecord<String, String> record : records) {
