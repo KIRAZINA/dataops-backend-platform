@@ -481,6 +481,120 @@ class RecordsEndpointH2Test {
         }
     }
 
+    // ---------- payload key/value filters ----------
+
+    @Test
+    @DisplayName("GET /api/v1/records?payloadKey=status&payloadValue=ERROR returns only top-level string matches with paging")
+    void getAllRecordsPayloadFilterPaginates() {
+        jdbcTemplate.update("DELETE FROM persisted_record");
+        Instant base = Instant.parse("2026-09-01T12:00:00Z");
+        insertRecord(401L, "api", "JSON",
+                "{\"status\":\"ERROR\",\"seq\":1}", base);
+        insertRecord(402L, "api", "JSON",
+                "{\"status\":\"OK\",\"seq\":2}", base.plusSeconds(1));
+        insertRecord(403L, "api", "JSON",
+                "{\"status\":\"ERROR\",\"seq\":3}", base.plusSeconds(2));
+        insertRecord(404L, "api", "JSON",
+                "{\"status\":\"ERROR\",\"seq\":4}", base.plusSeconds(3));
+        // Nested key with the same name must not match: filter is top-level only.
+        insertRecord(405L, "api", "JSON",
+                "{\"nested\":{\"status\":\"ERROR\"},\"seq\":5}", base.plusSeconds(4));
+        // Non-string JSON value must not match a string equality filter.
+        insertRecord(406L, "api", "JSON",
+                "{\"status\":123,\"seq\":6}", base.plusSeconds(5));
+
+        String baseQuery = baseUrl() + "/api/v1/records"
+                + "?payloadKey=status&payloadValue=ERROR"
+                + "&sortBy=id&sortDir=asc&pageSize=2";
+
+        ResponseEntity<Map> page0 = restTemplate.exchange(
+                baseQuery, HttpMethod.GET, new HttpEntity<>(jsonHeaders()), Map.class);
+        assertEquals(200, page0.getStatusCode().value());
+        Map<?, ?> body0 = page0.getBody();
+        assertNotNull(body0);
+        assertEquals(3, body0.get("total_elements"));
+        List<?> content0 = (List<?>) body0.get("content");
+        assertEquals(2, content0.size());
+        assertEquals("401", String.valueOf(((Map<?, ?>) content0.get(0)).get("id")));
+        assertEquals("403", String.valueOf(((Map<?, ?>) content0.get(1)).get("id")));
+        for (Object item : content0) {
+            Map<?, ?> data = (Map<?, ?>) ((Map<?, ?>) item).get("data");
+            assertEquals("ERROR", data.get("status"));
+        }
+
+        ResponseEntity<Map> page1 = restTemplate.exchange(
+                baseQuery + "&page=1", HttpMethod.GET, new HttpEntity<>(jsonHeaders()), Map.class);
+        assertEquals(200, page1.getStatusCode().value());
+        Map<?, ?> body1 = page1.getBody();
+        assertEquals(3, body1.get("total_elements"));
+        List<?> content1 = (List<?>) body1.get("content");
+        assertEquals(1, content1.size());
+        assertEquals("404", String.valueOf(((Map<?, ?>) content1.get(0)).get("id")));
+
+        ResponseEntity<Map> page2 = restTemplate.exchange(
+                baseQuery + "&page=2", HttpMethod.GET, new HttpEntity<>(jsonHeaders()), Map.class);
+        assertEquals(200, page2.getStatusCode().value());
+        assertTrue(((List<?>) page2.getBody().get("content")).isEmpty());
+        assertEquals(3, page2.getBody().get("total_elements"));
+    }
+
+    @Test
+    @DisplayName("Payload filter combines with source/type/date filters and returns empty 200 when no match")
+    void getAllRecordsPayloadFilterCombinesWithOtherFilters() {
+        jdbcTemplate.update("DELETE FROM persisted_record");
+        Instant base = Instant.parse("2026-09-01T12:00:00Z");
+        insertRecord(501L, "api", "JSON", "{\"status\":\"ERROR\"}", base);
+        insertRecord(502L, "other", "JSON", "{\"status\":\"ERROR\"}", base.plusSeconds(1));
+        insertRecord(503L, "api", "CSV", "{\"status\":\"ERROR\"}", base.plusSeconds(2));
+        insertRecord(504L, "api", "JSON", "{\"status\":\"ERROR\"}", base.plusSeconds(10));
+
+        String query = baseUrl() + "/api/v1/records"
+                + "?source=api&type=JSON"
+                + "&from=" + base.minusSeconds(1)
+                + "&to=" + base.plusSeconds(5)
+                + "&payloadKey=status&payloadValue=ERROR";
+        ResponseEntity<Map> response = restTemplate.exchange(
+                java.net.URI.create(query), HttpMethod.GET,
+                new HttpEntity<>(jsonHeaders()), Map.class);
+
+        assertEquals(200, response.getStatusCode().value());
+        Map<?, ?> body = response.getBody();
+        assertEquals(1, body.get("total_elements"));
+        List<?> content = (List<?>) body.get("content");
+        assertEquals(1, content.size());
+        assertEquals("501", String.valueOf(((Map<?, ?>) content.get(0)).get("id")));
+
+        ResponseEntity<Map> noMatch = restTemplate.exchange(
+                baseUrl() + "/api/v1/records?payloadKey=status&payloadValue=DOES_NOT_EXIST",
+                HttpMethod.GET, new HttpEntity<>(jsonHeaders()), Map.class);
+        assertEquals(200, noMatch.getStatusCode().value(),
+                "Payload filter with zero matches must be 200 with empty content");
+        assertEquals(0, noMatch.getBody().get("total_elements"));
+        assertTrue(((List<?>) noMatch.getBody().get("content")).isEmpty());
+    }
+
+    @Test
+    @DisplayName("Partial or invalid payload params return 400 error envelope")
+    void getAllRecordsInvalidPayloadParamsRejected() {
+        String[] badQueries = {
+                "/api/v1/records?payloadKey=status",
+                "/api/v1/records?payloadValue=ERROR",
+                "/api/v1/records?payloadKey=%20&payloadValue=ERROR",
+                "/api/v1/records?payloadKey=bad%20key&payloadValue=ERROR",
+                "/api/v1/records?payloadKey=status%24x&payloadValue=ERROR",
+                "/api/v1/records?payloadKey=" + "k".repeat(129) + "&payloadValue=ERROR",
+                "/api/v1/records?payloadKey=status&payloadValue=" + "v".repeat(256)
+        };
+        for (String path : badQueries) {
+            ResponseEntity<Map> response = restTemplate.exchange(
+                    java.net.URI.create(baseUrl() + path), HttpMethod.GET,
+                    new HttpEntity<>(jsonHeaders()), Map.class);
+            assertEquals(400, response.getStatusCode().value(),
+                    "Expected 400 for " + path);
+            assertErrorEnvelope(response.getBody());
+        }
+    }
+
     // ---------- omitted parameters ----------
 
     @Test

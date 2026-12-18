@@ -2,12 +2,18 @@ package com.dataops.platform.persistence.service;
 
 import com.dataops.platform.persistence.entity.PersistedRecord;
 import com.dataops.platform.persistence.repository.jpa.JpaRecordRepository;
+import com.dataops.platform.persistence.repository.jpa.RecordSpecifications;
 import com.dataops.platform.persistence.util.PayloadHasher;
+import jakarta.persistence.EntityManagerFactory;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.dialect.PostgreSQLDialect;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.cache.annotation.Caching;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -15,6 +21,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +39,14 @@ public class PersistenceService {
     private static final int DEFAULT_RECENT_RECORD_LIMIT = 5_000;
 
     private final JpaRecordRepository jpaRepo;
+
+    /**
+     * Used only to detect PostgreSQL for payload-filtered queries. Optional and
+     * not part of the constructor so lightweight tests (and minimal Spring
+     * contexts without JPA infrastructure) can still construct the service.
+     */
+    @Autowired(required = false)
+    private EntityManagerFactory entityManagerFactory;
 
     @Transactional
     @Caching(evict = {
@@ -132,6 +147,90 @@ public class PersistenceService {
     @Transactional(readOnly = true)
     public Page<PersistedRecord> findRecords(Specification<PersistedRecord> spec, Pageable pageable) {
         return jpaRepo.findAll(spec, pageable);
+    }
+
+    /**
+     * Paged lookup with optional top-level payload key/value filtering.
+     *
+     * <p>The payload filter is active only when both {@code payloadKey} and
+     * {@code payloadValue} are supplied; when {@code payloadKey} is null the
+     * existing Specification path is used unchanged. With a payload filter:
+     * <ul>
+     *   <li>PostgreSQL executes a native query with
+     *       {@code payload @> jsonb_build_object(:payloadKey, :payloadValue)},
+     *       which matches a top-level JSON string field and can be satisfied by
+     *       the {@code idx_record_payload_gin} GIN index created in Flyway V6.</li>
+     *   <li>H2 / fallback databases load records matching the non-payload
+     *       Specification in deterministic order (with an {@code id}
+     *       tiebreaker), filter top-level payload string fields in memory, then
+     *       slice the requested page so {@code totalElements} and paging stay
+     *       correct.</li>
+     * </ul>
+     *
+     * <p>Equality is exact and type-consistent with JSONB string containment:
+     * a top-level field matches only when its JSON value is a string equal to
+     * {@code payloadValue}. Nested keys are not searched.
+     */
+    @Transactional(readOnly = true)
+    public Page<PersistedRecord> findRecords(String source, String type, Instant from, Instant to,
+                                             String payloadKey, String payloadValue,
+                                             Pageable pageable) {
+        Specification<PersistedRecord> spec = RecordSpecifications.withFilters(source, type, from, to);
+        if (payloadKey == null) {
+            return jpaRepo.findAll(spec, pageable);
+        }
+        if (isPostgres()) {
+            return jpaRepo.findByPayloadFilter(source, type, from, to, payloadKey, payloadValue, pageable);
+        }
+        return filterPayloadInMemory(spec, payloadKey, payloadValue, pageable);
+    }
+
+    private boolean isPostgres() {
+        if (entityManagerFactory == null) {
+            return false;
+        }
+        try {
+            SessionFactoryImplementor sessionFactory =
+                    entityManagerFactory.unwrap(SessionFactoryImplementor.class);
+            return sessionFactory.getJdbcServices().getDialect() instanceof PostgreSQLDialect;
+        } catch (RuntimeException ex) {
+            // Fall back to the safe portable matcher if dialect inspection fails.
+            return false;
+        }
+    }
+
+    private Page<PersistedRecord> filterPayloadInMemory(Specification<PersistedRecord> spec,
+                                                        String payloadKey, String payloadValue,
+                                                        Pageable pageable) {
+        Sort sort = pageable.getSort();
+        if (sort == null || !sort.isSorted()) {
+            sort = Sort.by(Sort.Direction.ASC, "id");
+        } else if (sort.stream().noneMatch(order -> "id".equals(order.getProperty()))) {
+            Sort.Order primary = sort.iterator().next();
+            sort = sort.and(Sort.by(primary.isAscending() ? Sort.Direction.ASC : Sort.Direction.DESC, "id"));
+        }
+
+        List<PersistedRecord> matched = new ArrayList<>();
+        for (PersistedRecord record : jpaRepo.findAll(spec, sort)) {
+            Map<String, Object> payload = record.getPayload();
+            if (payload == null) {
+                continue;
+            }
+            Object actual = payload.get(payloadKey);
+            if (actual instanceof String stringValue && stringValue.equals(payloadValue)) {
+                matched.add(record);
+            }
+        }
+
+        long total = matched.size();
+        if (pageable.isUnpaged()) {
+            return new PageImpl<>(matched, pageable, total);
+        }
+        int pageSize = pageable.getPageSize();
+        long offset = pageable.getOffset();
+        int start = (int) Math.min(offset, matched.size());
+        int end = Math.min(start + pageSize, matched.size());
+        return new PageImpl<>(new ArrayList<>(matched.subList(start, end)), pageable, total);
     }
 
     @Transactional(readOnly = true)

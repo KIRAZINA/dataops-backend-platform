@@ -17,7 +17,8 @@ import java.util.Optional;
 @Repository
 public interface JpaRecordRepository
         extends JpaRepository<PersistedRecord, Long>,
-                JpaSpecificationExecutor<PersistedRecord> {
+                JpaSpecificationExecutor<PersistedRecord>,
+                JpaRecordRepositoryCustom {
 
     List<PersistedRecord> findBySourceOrderByIngestedAtDesc(String source);
 

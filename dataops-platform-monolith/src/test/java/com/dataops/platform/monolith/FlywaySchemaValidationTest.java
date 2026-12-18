@@ -30,8 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>Before Iteration 3 the monolith used {@code ddl-auto: update}, so schema
  * drift was silently "fixed" by Hibernate. This test runs the real Flyway
  * migrations {@code V1} (records), {@code V2} (outbox), {@code V3} (lineage),
- * {@code V4} (schema registry + quarantine) and {@code V5} (sequences) against
- * H2 and fails if any entity mapping no longer matches the migrated columns.
+ * {@code V4} (schema registry + quarantine), {@code V5} (sequences) and
+ * {@code V6} (PostgreSQL JSONB/GIN, a no-op on H2) against H2 and fails if any
+ * entity mapping no longer matches the migrated columns.
  */
 @SpringBootTest(
         classes = DataOpsMonolithApplication.class,
@@ -83,17 +84,28 @@ class FlywaySchemaValidationTest {
     }
 
     @Test
-    @DisplayName("Flyway applied V1, V2, V3, V4 and V5 successfully")
+    @DisplayName("Flyway applied V1, V2, V3, V4, V5 and V6 successfully")
     void flywayAppliedAllMigrations() {
         MigrationInfo[] applied = flyway.info().applied();
 
         List<String> versions = Arrays.stream(applied)
                 .map(info -> info.getVersion().getVersion())
                 .toList();
-        assertEquals(List.of("1", "2", "3", "4", "5"), versions,
+        assertEquals(List.of("1", "2", "3", "4", "5", "6"), versions,
                 "all migrations must be applied in order");
         assertTrue(Arrays.stream(applied).allMatch(info -> info.getState() == MigrationState.SUCCESS),
                 "every Flyway migration must have succeeded");
+    }
+
+    @Test
+    @DisplayName("V6 is a no-op on H2: persisted_record.payload stays a TEXT/character varying column")
+    void v6KeepsH2PayloadAsText() {
+        String dataType = jdbcTemplate.queryForObject(
+                "SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
+                        + "WHERE TABLE_NAME = 'PERSISTED_RECORD' AND COLUMN_NAME = 'PAYLOAD'",
+                String.class);
+        assertEquals("CHARACTER VARYING", dataType,
+                "H2 must keep the original TEXT column (reported as CHARACTER VARYING)");
     }
 
     @Test

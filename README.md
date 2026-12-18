@@ -292,10 +292,35 @@ predicates are all pushed down to SQL.
 | `type`      | string | no | — | Exact match. Max 50 chars. |
 | `from`      | ISO-8601 instant | no | — | Inclusive lower bound on `ingestedAt`. Accepts any offset (`Z`, `+02:00`, etc.); normalised to UTC at the persistence boundary. |
 | `to`        | ISO-8601 instant | no | — | Inclusive upper bound on `ingestedAt`. |
+| `payloadKey` | string | no | — | Top-level JSON payload key for exact-match filtering. Must be paired with `payloadValue`. Allowed: letters, digits, `_`, `.`, `-`; 1..128 chars. Invalid/blank → 400. |
+| `payloadValue` | string | no | — | Exact top-level JSON string value to match. Must be paired with `payloadKey`; max 255 chars. Invalid/over-length → 400. |
 | `sortBy`    | string | no | `ingestedAt` | One of `ingestedAt`, `id`. Anything else → 400. |
 | `sortDir`   | string | no | `desc` | One of `asc`, `desc`. Anything else → 400. |
 | `page`      | int | no | `0` | Zero-indexed. Negative → 400. |
 | `pageSize`  | int | no | `20` | 1..500. Out of range → 400. |
+
+**Payload filtering (`payloadKey` + `payloadValue`).** Both parameters must be
+supplied together; providing only one returns `400`. The match is exact and
+top-level only: the key at the root of the JSON payload must hold a string
+value equal to `payloadValue` (nested objects/arrays are not searched, and
+non-string values such as numbers or booleans do not match). The filter combines
+with `source`, `type`, `from`, and `to`; a non-match returns `200` with an empty
+page.
+
+- **PostgreSQL:** Flyway V6 (`V6__AddJsonbPayloadAndGinIndex`) converts
+  `persisted_record.payload` from `TEXT` to `JSONB` and creates
+  `idx_record_payload_gin` (`USING GIN (payload)`). When payload parameters are
+  present, `PersistenceService` delegates to the native
+  `JpaRecordRepositoryCustom` query using
+  `payload @> jsonb_build_object(CAST(:payloadKey AS text), CAST(:payloadValue AS text))`,
+  which PostgreSQL can satisfy with the GIN index. Sorting is pushed to SQL with
+  an `id` tiebreaker and paging is done by the database.
+- **H2 / non-PostgreSQL fallback:** V6 is a no-op and `payload` stays `TEXT`.
+  Matching records are loaded in deterministic order (with an `id` tiebreaker),
+  filtered in memory against top-level string fields, then sliced to the
+  requested page so `total_elements` and paging stay correct.
+- When both payload parameters are omitted, the existing
+  `Specification`-based SQL path is used unchanged.
 
 **Deterministic paging.** `id` is always appended as a secondary sort in the
 same direction as the primary. Without it, two records sharing an `ingestedAt`
@@ -415,7 +440,9 @@ dataops-backend-platform
 - **PostgreSQL via JPA + Flyway** is the primary source of truth. The monolith's
   default datasource is PostgreSQL (`SPRING_DATASOURCE_URL`, default
   `jdbc:postgresql://localhost:5432/dataops`); H2 backs module slice tests and
-  can be selected explicitly for local experimentation.
+  can be selected explicitly for local experimentation. Flyway V6 converts
+  `persisted_record.payload` to `JSONB` and creates `idx_record_payload_gin`
+  on PostgreSQL only; on H2 the migration is a no-op and the column stays `TEXT`.
 - `InMemoryStorageService` is a bounded real-time mirror
   (`app.inmemory.max-records`), not the system of record.
 - `/api/v1/storage/export/binary` returns a custom binary stream produced by

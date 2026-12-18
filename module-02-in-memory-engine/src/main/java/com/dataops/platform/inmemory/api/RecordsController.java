@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.Parameter;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,6 +39,10 @@ import java.util.stream.Collectors;
  *   <li>{@code from}   optional, ISO-8601 instant (e.g. {@code 2026-09-06T21:08:40Z}
  *       or {@code 2026-09-06T21:08:40+02:00}); inclusive lower bound, normalised to UTC</li>
  *   <li>{@code to}     optional, ISO-8601 instant; inclusive upper bound, normalised to UTC</li>
+ *   <li>{@code payloadKey} optional, top-level payload field name, must be paired
+ *       with {@code payloadValue}, pattern {@code ^[a-zA-Z0-9_.-]{1,128}$}</li>
+ *   <li>{@code payloadValue} optional, exact string value for {@code payloadKey}
+ *       (top-level only, max 255 chars), must be paired with {@code payloadKey}</li>
  *   <li>{@code sortBy} {@code ingestedAt} (default) or {@code id}; anything else -> 400</li>
  *   <li>{@code sortDir} {@code asc} or {@code desc}; anything else -> 400</li>
  *   <li>{@code page} 0-indexed page number (default 0)</li>
@@ -59,6 +64,10 @@ public class RecordsController {
     private static final Set<String> ALLOWED_SORT_DIR = Set.of("asc", "desc");
     private static final int MAX_SOURCE_LENGTH = 255;
     private static final int MAX_TYPE_LENGTH = 50;
+    private static final int MAX_PAYLOAD_KEY_LENGTH = 128;
+    private static final int MAX_PAYLOAD_VALUE_LENGTH = 255;
+    private static final java.util.regex.Pattern PAYLOAD_KEY_PATTERN =
+            java.util.regex.Pattern.compile("^[a-zA-Z0-9_.-]{1,128}$");
 
     private final PersistenceService persistenceService;
     private final IngestionService ingestionService;
@@ -71,6 +80,14 @@ public class RecordsController {
      * {@code findAll}. When the result set is empty, the response is still
      * {@code 200} with {@code content: []} and {@code total_elements: 0} —
      * never 404.
+     *
+     * <p>{@code payloadKey} and {@code payloadValue} must be provided together;
+     * supplying only one returns {@code 400}. When both are present the query
+     * filters on an exact top-level JSON string field. PostgreSQL uses
+     * {@code payload @> jsonb_build_object(key, value)} (GIN-indexable via
+     * {@code idx_record_payload_gin}); H2 falls back to a deterministic
+     * in-memory match. When both are omitted the existing Specification path
+     * is used unchanged.
      */
     @GetMapping
     public ResponseEntity<PagedResponse<DataRecord>> getAllRecords(
@@ -86,6 +103,16 @@ public class RecordsController {
 
             @Parameter(description = "Inclusive upper bound on ingestedAt, ISO-8601 instant.")
             @RequestParam(required = false) Instant to,
+
+            @Parameter(description = "Top-level payload key to match. Must be paired with payloadValue; "
+                    + "allowed characters: letters, digits, underscore, dot, hyphen (1..128 chars).")
+            @RequestParam(required = false)
+            @Size(max = MAX_PAYLOAD_KEY_LENGTH)
+            @Pattern(regexp = "^[a-zA-Z0-9_.-]{1,128}$") String payloadKey,
+
+            @Parameter(description = "Exact top-level payload string value to match. "
+                    + "Must be paired with payloadKey; max 255 chars.")
+            @RequestParam(required = false) @Size(max = MAX_PAYLOAD_VALUE_LENGTH) String payloadValue,
 
             @Parameter(description = "Sort field. One of: ingestedAt (default), id.")
             @RequestParam(defaultValue = "ingestedAt") String sortBy,
@@ -112,23 +139,46 @@ public class RecordsController {
                     "Invalid range: from (" + from + ") is after to (" + to + ")");
         }
 
+        boolean hasPayloadKey = payloadKey != null;
+        boolean hasPayloadValue = payloadValue != null;
+        if (hasPayloadKey != hasPayloadValue) {
+            throw new IllegalArgumentException(
+                    "payloadKey and payloadValue must be provided together");
+        }
+        if (hasPayloadKey) {
+            if (payloadKey.isBlank() || !PAYLOAD_KEY_PATTERN.matcher(payloadKey).matches()) {
+                throw new IllegalArgumentException(
+                        "Invalid payloadKey '" + payloadKey
+                                + "'. Allowed pattern: ^[a-zA-Z0-9_.-]{1,128}$");
+            }
+            if (payloadValue.length() > MAX_PAYLOAD_VALUE_LENGTH) {
+                throw new IllegalArgumentException(
+                        "Invalid payloadValue: length must be <= " + MAX_PAYLOAD_VALUE_LENGTH);
+            }
+        }
+
         Sort.Direction direction = Sort.Direction.fromString(sortDir);
         Sort primary = Sort.by(direction, sortBy);
         Sort withTiebreaker = primary.and(Sort.by(direction, "id"));
         Pageable pageable = PageRequest.of(page, pageSize, withTiebreaker);
 
-        Specification<PersistedRecord> spec =
-                RecordSpecifications.withFilters(source, type, from, to);
-
-        Page<PersistedRecord> result = persistenceService.findRecords(spec, pageable);
+        Page<PersistedRecord> result;
+        if (payloadKey == null) {
+            Specification<PersistedRecord> spec =
+                    RecordSpecifications.withFilters(source, type, from, to);
+            result = persistenceService.findRecords(spec, pageable);
+        } else {
+            result = persistenceService.findRecords(
+                    source, type, from, to, payloadKey, payloadValue, pageable);
+        }
 
         List<DataRecord> records = result.getContent().stream()
                 .map(this::toDataRecord)
                 .collect(Collectors.toList());
 
-        log.info("records.query source={} type={} from={} to={} sortBy={} sortDir={} "
-                        + "page={} pageSize={} hits={} total={}",
-                source, type, from, to, sortBy, sortDir,
+        log.info("records.query source={} type={} from={} to={} payloadKey={} payloadValue={} "
+                        + "sortBy={} sortDir={} page={} pageSize={} hits={} total={}",
+                source, type, from, to, payloadKey, payloadValue, sortBy, sortDir,
                 page, pageSize, records.size(), result.getTotalElements());
 
         return ResponseEntity.ok(PagedResponse.of(records, page, pageSize, result.getTotalElements()));

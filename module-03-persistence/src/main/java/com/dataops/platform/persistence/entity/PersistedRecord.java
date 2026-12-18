@@ -17,6 +17,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
 
 import java.time.LocalDateTime;
 import java.util.Map;
@@ -59,7 +60,15 @@ public class PersistedRecord {
     private LocalDateTime ingestedAt;
 
     /**
-     * Stored as SQL {@code TEXT} (see {@code V1__create_record_table.sql}).
+     * JSON payload object; serialized through {@link MapToJsonConverter}.
+     *
+     * <p>Flyway V6 converts this column to {@code JSONB} on PostgreSQL and adds
+     * the {@code idx_record_payload_gin} GIN index, while H2 keeps it as
+     * {@code TEXT}. A custom dialect-aware Hibernate {@code JdbcType}
+     * ({@code JsonPayloadJdbcType}) validates the mapping under
+     * {@code ddl-auto=validate} on both databases and binds/reads the JSON
+     * string appropriately ({@code Types.OTHER} to PostgreSQL {@code jsonb},
+     * plain VARCHAR on H2).
      *
      * <p>Deliberately not {@code @Lob}: Hibernate maps a {@code @Lob} String to
      * JDBC {@code CLOB}, while both H2 ({@code CHARACTER LARGE OBJECT}) and
@@ -69,6 +78,7 @@ public class PersistedRecord {
      * matches the migrated {@code TEXT} column on both databases.
      */
     @Convert(converter = MapToJsonConverter.class)
+    @JdbcTypeCode(com.dataops.platform.persistence.hibernate.JsonPayloadJdbcType.JSON_PAYLOAD_SQL_TYPE)
     @Column(nullable = false, columnDefinition = "TEXT")
     private Map<String, Object> payload;
 

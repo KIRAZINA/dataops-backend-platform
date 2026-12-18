@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -114,7 +115,7 @@ class RecordsControllerTest {
         when(persistenceService.findRecords(any(Specification.class), any(Pageable.class)))
                 .thenReturn(paged(List.of(record(1), record(2), record(3)), pageable, 50));
 
-        controller.getAllRecords(null, null, null, null, "ingestedAt", "desc", 0, 20);
+        controller.getAllRecords(null, null, null, null, null, null, "ingestedAt", "desc", 0, 20);
 
         verify(persistenceService).findRecords(any(Specification.class), any(Pageable.class));
         verify(persistenceService, never()).findAll();
@@ -129,7 +130,7 @@ class RecordsControllerTest {
         when(persistenceService.findRecords(any(Specification.class), any(Pageable.class)))
                 .thenReturn(paged(List.of(record(1), record(2), record(3)), pageable, 50));
 
-        var response = controller.getAllRecords(null, null, null, null, "ingestedAt", "desc", 0, 20);
+        var response = controller.getAllRecords(null, null, null, null, null, null, "ingestedAt", "desc", 0, 20);
 
         assertEquals(200, response.getStatusCode().value());
         assertEquals(3, response.getBody().getContent().size());
@@ -146,7 +147,7 @@ class RecordsControllerTest {
                 .thenReturn(paged(List.of(record(6), record(7), record(8), record(9), record(10)),
                         pageable, 30));
 
-        var response = controller.getAllRecords(null, null, null, null, "ingestedAt", "desc", 1, 5);
+        var response = controller.getAllRecords(null, null, null, null, null, null, "ingestedAt", "desc", 1, 5);
 
         assertEquals(5, response.getBody().getContent().size());
         assertEquals(30L, response.getBody().getTotalElements());
@@ -160,7 +161,7 @@ class RecordsControllerTest {
         when(persistenceService.findRecords(any(Specification.class), any(Pageable.class)))
                 .thenReturn(paged(List.of(), pageable, 1));
 
-        var response = controller.getAllRecords(null, null, null, null, "ingestedAt", "desc", 10, 20);
+        var response = controller.getAllRecords(null, null, null, null, null, null, "ingestedAt", "desc", 10, 20);
 
         assertEquals(200, response.getStatusCode().value(),
                 "Out-of-range page should return 200 with empty content, not 4xx");
@@ -177,7 +178,7 @@ class RecordsControllerTest {
         when(persistenceService.findRecords(any(Specification.class), any(Pageable.class)))
                 .thenReturn(paged(List.of(record(1)), pageable, 1));
 
-        controller.getAllRecords(null, null, null, null, "ingestedAt", "desc", 0, 20);
+        controller.getAllRecords(null, null, null, null, null, null, "ingestedAt", "desc", 0, 20);
 
         ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
         verify(persistenceService).findRecords(any(Specification.class), captor.capture());
@@ -199,7 +200,7 @@ class RecordsControllerTest {
         when(persistenceService.findRecords(any(Specification.class), any(Pageable.class)))
                 .thenReturn(paged(List.of(record(1)), pageable, 1));
 
-        controller.getAllRecords(null, null, null, null, "ingestedAt", "asc", 0, 20);
+        controller.getAllRecords(null, null, null, null, null, null, "ingestedAt", "asc", 0, 20);
 
         ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
         verify(persistenceService).findRecords(any(Specification.class), captor.capture());
@@ -214,7 +215,7 @@ class RecordsControllerTest {
     @DisplayName("getAllRecords rejects unknown sortBy with IllegalArgumentException (-> 400)")
     void getAllRecordsRejectsUnknownSortBy() {
         assertThrows(IllegalArgumentException.class, () ->
-                controller.getAllRecords(null, null, null, null, "source", "asc", 0, 20));
+                controller.getAllRecords(null, null, null, null, null, null, "source", "asc", 0, 20));
         verify(persistenceService, never()).findRecords(any(Specification.class), any(Pageable.class));
     }
 
@@ -222,14 +223,14 @@ class RecordsControllerTest {
     @DisplayName("getAllRecords rejects sortBy=bogus with IllegalArgumentException (-> 400)")
     void getAllRecordsRejectsBogusSortBy() {
         assertThrows(IllegalArgumentException.class, () ->
-                controller.getAllRecords(null, null, null, null, "bogus", "asc", 0, 20));
+                controller.getAllRecords(null, null, null, null, null, null, "bogus", "asc", 0, 20));
     }
 
     @Test
     @DisplayName("getAllRecords rejects unknown sortDir with IllegalArgumentException (-> 400)")
     void getAllRecordsRejectsUnknownSortDir() {
         assertThrows(IllegalArgumentException.class, () ->
-                controller.getAllRecords(null, null, null, null, "ingestedAt", "sideways", 0, 20));
+                controller.getAllRecords(null, null, null, null, null, null, "ingestedAt", "sideways", 0, 20));
     }
 
     // ---------- B3 / B5: range validation ----------
@@ -240,7 +241,7 @@ class RecordsControllerTest {
         Instant from = Instant.parse("2026-09-01T13:00:00Z");
         Instant to = Instant.parse("2026-09-01T12:00:00Z");
         assertThrows(IllegalArgumentException.class, () ->
-                controller.getAllRecords(null, null, from, to, "ingestedAt", "desc", 0, 20));
+                controller.getAllRecords(null, null, from, to, null, null, "ingestedAt", "desc", 0, 20));
     }
 
     @Test
@@ -251,7 +252,7 @@ class RecordsControllerTest {
                 .thenReturn(paged(List.of(record(1)), pageable, 1));
 
         Instant same = Instant.parse("2026-09-01T12:00:00Z");
-        var response = controller.getAllRecords(null, null, same, same, "ingestedAt", "desc", 0, 20);
+        var response = controller.getAllRecords(null, null, same, same, null, null, "ingestedAt", "desc", 0, 20);
 
         assertEquals(200, response.getStatusCode().value());
     }
@@ -265,10 +266,98 @@ class RecordsControllerTest {
         when(persistenceService.findRecords(any(Specification.class), any(Pageable.class)))
                 .thenReturn(paged(List.of(record(1), record(2)), pageable, 2));
 
-        var response = controller.getAllRecords(null, null, null, null, "ingestedAt", "desc", 0, 20);
+        var response = controller.getAllRecords(null, null, null, null, null, null, "ingestedAt", "desc", 0, 20);
 
         assertEquals(2, response.getBody().getContent().size());
         verify(persistenceService).findRecords(any(Specification.class), any(Pageable.class));
+    }
+
+    // ---------- payload key/value filters ----------
+
+    @Test
+    @DisplayName("getAllRecords with payloadKey/payloadValue delegates to payload-filtered service query")
+    void getAllRecordsDelegatesPayloadFilter() {
+        Pageable pageable = PageRequest.of(0, 20);
+        when(persistenceService.findRecords(
+                eq("src"), eq("JSON"), isNull(), isNull(),
+                eq("status"), eq("ERROR"), any(Pageable.class)))
+                .thenReturn(paged(List.of(record(1)), pageable, 1));
+
+        var response = controller.getAllRecords(
+                "src", "JSON", null, null, "status", "ERROR", "ingestedAt", "desc", 0, 20);
+
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals(1, response.getBody().getContent().size());
+        assertEquals(1L, response.getBody().getTotalElements());
+        verify(persistenceService).findRecords(
+                eq("src"), eq("JSON"), isNull(), isNull(),
+                eq("status"), eq("ERROR"), any(Pageable.class));
+        verify(persistenceService, never()).findRecords(any(Specification.class), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("getAllRecords accepts payloadKey using allowed dot/underscore/hyphen characters")
+    void getAllRecordsAcceptsAllowedPayloadKeyCharacters() {
+        Pageable pageable = PageRequest.of(0, 20);
+        when(persistenceService.findRecords(
+                isNull(), isNull(), isNull(), isNull(),
+                eq("user.name_1-x"), eq("value"), any(Pageable.class)))
+                .thenReturn(paged(List.of(), pageable, 0));
+
+        var response = controller.getAllRecords(
+                null, null, null, null, "user.name_1-x", "value", "ingestedAt", "desc", 0, 20);
+
+        assertEquals(200, response.getStatusCode().value());
+        assertTrue(response.getBody().getContent().isEmpty());
+    }
+
+    @Test
+    @DisplayName("getAllRecords rejects payloadKey without payloadValue (400)")
+    void getAllRecordsRejectsPayloadKeyWithoutValue() {
+        assertThrows(IllegalArgumentException.class, () ->
+                controller.getAllRecords(null, null, null, null, "status", null,
+                        "ingestedAt", "desc", 0, 20));
+        verify(persistenceService, never()).findRecords(any(Specification.class), any(Pageable.class));
+        verify(persistenceService, never()).findRecords(
+                any(), any(), any(), any(), any(), any(), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("getAllRecords rejects payloadValue without payloadKey (400)")
+    void getAllRecordsRejectsPayloadValueWithoutKey() {
+        assertThrows(IllegalArgumentException.class, () ->
+                controller.getAllRecords(null, null, null, null, null, "ERROR",
+                        "ingestedAt", "desc", 0, 20));
+        verify(persistenceService, never()).findRecords(any(Specification.class), any(Pageable.class));
+        verify(persistenceService, never()).findRecords(
+                any(), any(), any(), any(), any(), any(), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("getAllRecords rejects blank or invalid payloadKey patterns with IllegalArgumentException (-> 400)")
+    void getAllRecordsRejectsInvalidPayloadKey() {
+        assertThrows(IllegalArgumentException.class, () ->
+                controller.getAllRecords(null, null, null, null, " ", "ERROR",
+                        "ingestedAt", "desc", 0, 20));
+        assertThrows(IllegalArgumentException.class, () ->
+                controller.getAllRecords(null, null, null, null, "bad key", "ERROR",
+                        "ingestedAt", "desc", 0, 20));
+        assertThrows(IllegalArgumentException.class, () ->
+                controller.getAllRecords(null, null, null, null, "status' OR '1'='1", "ERROR",
+                        "ingestedAt", "desc", 0, 20));
+        assertThrows(IllegalArgumentException.class, () ->
+                controller.getAllRecords(null, null, null, null, "a".repeat(129), "ERROR",
+                        "ingestedAt", "desc", 0, 20));
+        verify(persistenceService, never()).findRecords(any(Specification.class), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("getAllRecords rejects payloadValue longer than 255 chars (-> 400)")
+    void getAllRecordsRejectsOversizedPayloadValue() {
+        assertThrows(IllegalArgumentException.class, () ->
+                controller.getAllRecords(null, null, null, null, "status", "v".repeat(256),
+                        "ingestedAt", "desc", 0, 20));
+        verify(persistenceService, never()).findRecords(any(Specification.class), any(Pageable.class));
     }
 
     // ---------- getRecordsBySource (legacy endpoint) ----------
