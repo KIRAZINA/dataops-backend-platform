@@ -1,6 +1,6 @@
 # Data Airlock — Data Ingestion & Quality Gateway
 
-![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-blue.svg)
+![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-blue.svg)
 ![Java 17+](https://img.shields.io/badge/Java-17%2B-blue.svg)
 ![Spring Boot 3.3.4](https://img.shields.io/badge/Spring%20Boot-3.3.4-brightgreen.svg)
 ![Docker Ready](https://img.shields.io/badge/Docker-ready-blue.svg)
@@ -12,6 +12,27 @@ against registered JSON Schemas, quarantines bad data instead of persisting it,
 writes every accepted record to PostgreSQL and a transactional outbox, and
 exposes analytics, chunked export, quarantine replay, outbox dead-letter
 management, retention cleanup, and Prometheus metrics.
+
+## What's New in v1.1.0
+
+- **Sequence-backed IDs (`V5`).** `persisted_record` and `outbox_event` switched from
+  `IDENTITY` to `SEQUENCE` generators (`allocationSize = 50`), enabling real
+  Hibernate 6 JDBC batch inserts and batched ID allocation.
+- **Lock-free outbox relays (`SKIP LOCKED`).** `OutboxRepository` selects due
+  PENDING rows with `FOR UPDATE SKIP LOCKED`, so multiple relay instances can
+  poll and publish in parallel without contending on the same rows.
+- **PostgreSQL JSONB filtering (`V6`).** Flyway V6 converts
+  `persisted_record.payload` to `JSONB` and adds the `idx_record_payload_gin`
+  GIN index on PostgreSQL. `GET /api/v1/records` now supports paired
+  `payloadKey` / `payloadValue` top-level payload filtering; PostgreSQL uses
+  `payload @> jsonb_build_object(...)` so the GIN index applies, while H2 keeps
+  `TEXT` and uses a deterministic in-memory fallback.
+- **Load and chaos tooling.** Added the k6 load-testing suite under
+  `load-tests/` and the standalone chaos data producer CLI at
+  `tools/data-producer/producer.py`.
+- **Lean core module.** `module-01-core` now contains only the actively used
+  `Sorter` algorithms; the unused collection classes and their tests were
+  removed.
 
 ## What It Does
 
@@ -60,11 +81,11 @@ quarantine id and validation issues — nothing reaches `persisted_record`, the
 outbox, or the in-memory mirror.
 
 **Storage.** `PersistenceService` writes records to PostgreSQL through
-`JpaRecordRepository`. Flyway owns the schema (migrations `V1`–`V4`, including
-`outbox_event`, lineage/idempotency columns, `data_schema`, and
-`quarantined_record`) and Hibernate runs in `validate` mode so it never mutates
-the schema. `InMemoryStorageService` is a bounded real-time mirror of recent
-writes and is never the system of record.
+`JpaRecordRepository`. Flyway owns the schema (migrations `V1`–`V6`, including
+`outbox_event`, lineage/idempotency columns, `data_schema`, `quarantined_record`,
+sequence-backed IDs, and PostgreSQL JSONB/GIN payload indexing) and Hibernate
+runs in `validate` mode so it never mutates the schema. `InMemoryStorageService`
+is a bounded real-time mirror of recent writes and is never the system of record.
 
 **Analytics.** `AnalyticsService` queries the database for `countBySource`,
 `countGroupedBySource`, `countGroupedByType`, and recent records. Results are
