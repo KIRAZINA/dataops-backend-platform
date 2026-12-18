@@ -52,6 +52,9 @@ jobs:
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: |
+          # Testcontainers 1.20.2 defaults to Docker API 1.32, which the
+          # current GitHub runner Docker daemon rejects (minimum 1.40).
+          printf 'api.version=1.44\n' > "$HOME/.docker-java.properties"
           ./mvnw -B -pl dataops-platform-monolith -am \
             -Dtest='MonolithIntegrationTest,PostgresSchemaValidationTest,OutboxKafkaEndToEndIT' \
             -DrunDockerIT=true \
